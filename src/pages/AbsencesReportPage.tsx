@@ -79,6 +79,17 @@ interface SchoolCalendarPeriod {
   affects_school_days: boolean;
 }
 
+interface FrequencyBulletinRow {
+  studentId: string | null;
+  enrollmentId: string;
+  studentName: string;
+  grade: string;
+  schoolDays: number;
+  absences: number;
+  frequency: number;
+  source: 'SISTEMA' | 'BOLETIM';
+}
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Amber for Faltas, Teal for Abonos
 const COLORS = ['#f59e0b', '#14b8a6']; 
@@ -87,7 +98,7 @@ const COLORS = ['#f59e0b', '#14b8a6'];
 export const AbsencesReportPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   // ── Tab State ───────────────────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'importacao' | 'historico' | 'diario' | 'relatorios' | 'planilha'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'importacao' | 'historico' | 'diario' | 'frequencia' | 'relatorios' | 'planilha'>('dashboard');
 
   // ── Data States ─────────────────────────────────────────────────────────────
   const [absences, setAbsences] = useState<AbsenceRecord[]>([]);
@@ -198,7 +209,7 @@ export const AbsencesReportPage: React.FC = () => {
   useEffect(() => {
     const tab = searchParams.get('aba');
     const filter = searchParams.get('filtro');
-    const validTabs = ['dashboard', 'importacao', 'historico', 'diario', 'relatorios', 'planilha'];
+    const validTabs = ['dashboard', 'importacao', 'historico', 'diario', 'frequencia', 'relatorios', 'planilha'];
 
     if (tab && validTabs.includes(tab)) {
       setActiveTab(tab as typeof activeTab);
@@ -240,6 +251,11 @@ export const AbsencesReportPage: React.FC = () => {
   const [planilhaSearch, setPlanilhaSearch] = useState('');
   const [draftRecords, setDraftRecords] = useState<Record<string, DraftRecord>>({});
   const [isSavingPlanilha, setIsSavingPlanilha] = useState(false);
+  const [frequencyThreshold, setFrequencyThreshold] = useState(75);
+  const [frequencyGrade, setFrequencyGrade] = useState<'ALL' | string>('ALL');
+  const [frequencySearch, setFrequencySearch] = useState('');
+  const [frequencyBulletinRows, setFrequencyBulletinRows] = useState<FrequencyBulletinRow[]>([]);
+  const [frequencyImportError, setFrequencyImportError] = useState('');
 
   // ── Diário State ────────────────────────────────────────────────────────────
   const [diarioDate, setDiarioDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -498,6 +514,46 @@ export const AbsencesReportPage: React.FC = () => {
     }).length;
   }, [reportStartDate, reportEndDate, schoolCalendarPeriod, schoolCalendarError]);
 
+  const frequencyRows = useMemo(() => {
+    const students = allStudents.filter(student =>
+      frequencyGrade === 'ALL' || student.grade === frequencyGrade
+    ).filter(student =>
+      !frequencySearch ||
+      student.full_name.toLowerCase().includes(frequencySearch.toLowerCase()) ||
+      student.enrollment_id.toLowerCase().includes(frequencySearch.toLowerCase())
+    );
+
+    const schoolDays = reportSchoolDays && reportSchoolDays > 0 ? reportSchoolDays : 0;
+    return students.map(student => {
+      const bulletin = frequencyBulletinRows.find(row =>
+        (row.enrollmentId && normalizeText(row.enrollmentId) === normalizeText(student.enrollment_id)) ||
+        normalizeText(row.studentName) === normalizeText(student.full_name)
+      );
+      const absences = absences.filter(record =>
+        record.student_id === student.id &&
+        record.type === 'FALTA_JUSTIFICADA' &&
+        (!reportStartDate || record.date >= reportStartDate) &&
+        (!reportEndDate || record.date <= reportEndDate)
+      ).length;
+      const frequency = bulletin
+        ? bulletin.frequency
+        : schoolDays > 0
+          ? Math.max(0, ((schoolDays - absences) / schoolDays) * 100)
+          : 0;
+
+      return {
+        studentId: student.id,
+        enrollmentId: student.enrollment_id,
+        studentName: student.full_name,
+        grade: student.grade,
+        schoolDays: bulletin?.schoolDays || schoolDays,
+        absences: bulletin?.absences ?? absences,
+        frequency,
+        source: bulletin?.source || 'SISTEMA',
+      } as FrequencyBulletinRow;
+    }).sort((a, b) => a.frequency - b.frequency);
+  }, [allStudents, frequencyGrade, frequencySearch, frequencyBulletinRows, absences, reportStartDate, reportEndDate, reportSchoolDays]);
+
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
   const allGrades = useMemo(() => {
     const set = new Set([...allStudents.map(s => s.grade), ...guestStudents.map(s => s.grade)].filter(Boolean));
@@ -531,6 +587,103 @@ export const AbsencesReportPage: React.FC = () => {
     if (names.length === 1) return names[0].slice(0, 2).toUpperCase();
 
     return `${names[0][0]}${names[names.length - 1][0]}`.toUpperCase();
+  };
+
+  const handleFrequencyBulletinImport = async (file: File) => {
+    setFrequencyImportError('');
+    const extension = file.name.split('.').pop()?.toLowerCase();
+
+    const processRows = (rows: Record<string, any>[]) => {
+      const parsed = rows.map(row => {
+        const enrollmentId = String(getRowValue(row, ['Matrícula', 'Matricula', 'RM', 'Matrícula (RM)', 'RM Aluno', 'MATRICULA']) || '').trim();
+        const studentName = String(getRowValue(row, ['Aluno', 'Nome', 'Nome Completo', 'Nome do Aluno', 'ALUNO', 'NOME']) || '').trim();
+        const grade = String(getRowValue(row, ['Turma', 'Série/Turma', 'Serie/Turma', 'Grade', 'Curso']) || '').trim();
+        const frequencyValue = getRowValue(row, ['Frequência', 'Frequencia', '% Frequência', '% Frequencia', 'Percentual de Frequência', 'Percentual']);
+        const absencesValue = getRowValue(row, ['Faltas', 'Total de Faltas', 'Nº de Faltas', 'Ausências', 'Ausencias']);
+        const schoolDaysValue = getRowValue(row, ['Dias Letivos', 'Dias letivos', 'Total de Dias', 'Dias']);
+
+        const matched = allStudents.find(student =>
+          (enrollmentId && normalizeText(enrollmentId) === normalizeText(student.enrollment_id)) ||
+          (studentName && normalizeText(studentName) === normalizeText(student.full_name))
+        );
+
+        let frequency = Number.NaN;
+        if (frequencyValue !== '') {
+          const parsedPercent = String(frequencyValue).replace('%', '').replace(',', '.').trim();
+          const numericPercent = Number(parsedPercent);
+          if (Number.isFinite(numericPercent)) frequency = numericPercent > 1 && numericPercent <= 100 ? numericPercent : numericPercent * 100;
+        }
+
+        const absences = Number(String(absencesValue ?? '').replace(',', '.')) || 0;
+        const schoolDays = Number(String(schoolDaysValue ?? '').replace(',', '.')) || (reportSchoolDays || 0);
+        if (!Number.isFinite(frequency) && schoolDays > 0) {
+          frequency = Math.max(0, ((schoolDays - absences) / schoolDays) * 100);
+        }
+
+        if (!matched && !studentName) return null;
+        if (!Number.isFinite(frequency)) return null;
+
+        return {
+          studentId: matched?.id || null,
+          enrollmentId: enrollmentId || matched?.enrollment_id || '',
+          studentName: studentName || matched?.full_name || '',
+          grade: grade || matched?.grade || '',
+          schoolDays,
+          absences,
+          frequency: Math.min(100, Math.max(0, frequency)),
+          source: 'BOLETIM',
+        } as FrequencyBulletinRow;
+      }).filter((row): row is FrequencyBulletinRow => row !== null);
+
+      if (parsed.length === 0) {
+        setFrequencyImportError('Nenhuma linha válida foi encontrada. Use colunas Aluno/Matrícula e Frequência ou Faltas/Dias Letivos.');
+        return;
+      }
+      setFrequencyBulletinRows(parsed);
+    };
+
+    try {
+      if (extension === 'csv') {
+        Papa.parse(file, {
+          header: true,
+          skipEmptyLines: true,
+          complete: results => processRows(results.data as Record<string, any>[]),
+          error: error => setFrequencyImportError(`Erro ao ler CSV: ${error.message}`),
+        });
+        return;
+      }
+
+      if (extension === 'xlsx' || extension === 'xls') {
+        const buffer = await file.arrayBuffer();
+        const workbook = XLSX.read(buffer, { type: 'array' });
+        const sheetName = workbook.SheetNames[0];
+        const rows: any[][] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '' });
+        if (rows.length < 2) {
+          setFrequencyImportError('A planilha precisa ter um cabeçalho e pelo menos uma linha de alunos.');
+          return;
+        }
+        const headers = rows[0].map(header => String(header ?? '').trim());
+        processRows(rows.slice(1).filter(row => row.some(cell => String(cell ?? '').trim())).map(row => {
+          const mapped: Record<string, any> = {};
+          headers.forEach((header, index) => { mapped[header] = row[index] ?? ''; });
+          return mapped;
+        }));
+        return;
+      }
+
+      setFrequencyImportError('Formato não suportado. Envie um arquivo CSV, XLS ou XLSX.');
+    } catch (error: any) {
+      setFrequencyImportError(`Erro ao importar boletim: ${error.message}`);
+    }
+  };
+
+  const downloadFrequencyTemplate = () => {
+    const worksheet = XLSX.utils.json_to_sheet([
+      { Matrícula: '12345', Aluno: 'Nome do aluno', Turma: '1º Ano A', Faltas: 8, 'Dias Letivos': 100 },
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Boletim');
+    XLSX.writeFile(workbook, 'modelo-frequencia-turma.xlsx');
   };
 
   const handleToggleSigeduc = async (id: string, currentStatus: boolean) => {
@@ -1394,6 +1547,13 @@ export const AbsencesReportPage: React.FC = () => {
                 Resumo
               </button>
               <button
+                onClick={() => setActiveTab('frequencia')}
+                className={`flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold transition-all flex-1 ${activeTab === 'frequencia' ? 'bg-red-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-zinc-700'}`}
+              >
+                <span className="material-symbols-outlined text-[18px]">priority_high</span>
+                Frequência
+              </button>
+              <button
                 onClick={() => setActiveTab('relatorios')}
                 className={`flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold transition-all flex-1 ${activeTab === 'relatorios' ? 'bg-violet-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-zinc-700'}`}
               >
@@ -2049,6 +2209,114 @@ export const AbsencesReportPage: React.FC = () => {
         </div>
         );
       })()}
+
+      {/* ── PAINEL DE FREQUÊNCIA ───────────────────────────────────────────── */}
+      {activeTab === 'frequencia' && (
+        <div className="space-y-6">
+          <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-sm dark:border-red-900/50 dark:bg-zinc-800">
+            <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-red-600">Fim do ano letivo</p>
+                <h3 className="mt-2 text-xl font-extrabold text-gray-900 dark:text-white">Painel de frequência e reprovação</h3>
+                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Estudantes abaixo do limite informado ficam destacados para análise da turma.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                  Início
+                  <input type="date" value={reportStartDate} onChange={e => setReportStartDate(e.target.value)} className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-gray-700" />
+                </label>
+                <label className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                  Fim
+                  <input type="date" value={reportEndDate} onChange={e => setReportEndDate(e.target.value)} className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-gray-700" />
+                </label>
+                <select value={frequencyGrade} onChange={e => setFrequencyGrade(e.target.value)} className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                  <option value="ALL">Todas as turmas</option>
+                  {allGrades.map(grade => <option key={grade} value={grade}>{grade}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <label className="rounded-xl border border-gray-200 p-3 dark:border-zinc-700">
+                <span className="block text-xs font-bold uppercase text-gray-500">Limite mínimo</span>
+                <div className="mt-1 flex items-center gap-2">
+                  <input type="number" min="0" max="100" value={frequencyThreshold} onChange={e => setFrequencyThreshold(Math.min(100, Math.max(0, Number(e.target.value))))} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-lg font-black text-red-700" />
+                  <span className="font-black text-gray-500">%</span>
+                </div>
+              </label>
+              <label className="rounded-xl border border-gray-200 p-3 dark:border-zinc-700">
+                <span className="block text-xs font-bold uppercase text-gray-500">Pesquisar aluno</span>
+                <input type="search" value={frequencySearch} onChange={e => setFrequencySearch(e.target.value)} placeholder="Nome ou matrícula" className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+              </label>
+              <div className="flex flex-col justify-center rounded-xl border border-red-200 bg-red-50 p-3">
+                <span className="text-xs font-bold uppercase text-red-700">Abaixo do limite</span>
+                <span className="mt-1 text-3xl font-black text-red-700">{frequencyRows.filter(row => row.frequency < frequencyThreshold).length}</span>
+              </div>
+              <div className="flex flex-col justify-center rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
+                <span className="text-xs font-bold uppercase text-gray-600 dark:text-gray-300">Alunos analisados</span>
+                <span className="mt-1 text-3xl font-black text-gray-800 dark:text-white">{frequencyRows.length}</span>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700">
+                <span className="material-symbols-outlined text-lg">upload_file</span>
+                Importar boletim da turma
+                <input type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={e => e.target.files?.[0] && handleFrequencyBulletinImport(e.target.files[0])} />
+              </label>
+              <button type="button" onClick={downloadFrequencyTemplate} className="inline-flex items-center gap-2 rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-600 dark:text-gray-200">
+                <span className="material-symbols-outlined text-lg">download</span>
+                Baixar modelo
+              </button>
+              {frequencyBulletinRows.length > 0 && (
+                <button type="button" onClick={() => setFrequencyBulletinRows([])} className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-600 dark:text-gray-300">
+                  Usar dados do sistema
+                </button>
+              )}
+            </div>
+            {frequencyImportError && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{frequencyImportError}</p>}
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-zinc-700 dark:bg-zinc-800">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-gray-50 dark:bg-zinc-900">
+                <tr>
+                  <th className="px-4 py-3 font-bold text-gray-600 dark:text-gray-300">Aluno</th>
+                  <th className="px-4 py-3 font-bold text-gray-600 dark:text-gray-300">Turma</th>
+                  <th className="px-4 py-3 text-center font-bold text-gray-600 dark:text-gray-300">Dias letivos</th>
+                  <th className="px-4 py-3 text-center font-bold text-gray-600 dark:text-gray-300">Faltas</th>
+                  <th className="px-4 py-3 text-center font-bold text-gray-600 dark:text-gray-300">Frequência</th>
+                  <th className="px-4 py-3 text-center font-bold text-gray-600 dark:text-gray-300">Situação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-zinc-700">
+                {frequencyRows.length === 0 ? (
+                  <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-500">Nenhum aluno encontrado para os filtros selecionados.</td></tr>
+                ) : frequencyRows.map(row => {
+                  const approved = row.frequency >= frequencyThreshold;
+                  return (
+                    <tr key={row.studentId || `${row.enrollmentId}-${row.studentName}`} className={approved ? '' : 'bg-red-50/70 dark:bg-red-950/20'}>
+                      <td className="px-4 py-3">
+                        <div className="font-bold text-gray-800 dark:text-gray-100">{row.studentName}</div>
+                        <div className="mt-0.5 text-xs text-gray-500">{row.enrollmentId || 'Sem matrícula'} · {row.source === 'BOLETIM' ? 'Boletim' : 'Sistema'}</div>
+                      </td>
+                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{row.grade || 'Sem turma'}</td>
+                      <td className="px-4 py-3 text-center font-bold text-gray-700 dark:text-gray-300">{row.schoolDays || '—'}</td>
+                      <td className="px-4 py-3 text-center font-bold text-amber-700">{row.absences}</td>
+                      <td className="px-4 py-3 text-center">
+                        <span className={`rounded-full px-3 py-1 text-sm font-black ${approved ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>{row.frequency.toFixed(1)}%</span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span className={`rounded-full px-3 py-1 text-xs font-black ${approved ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'}`}>{approved ? 'Regular' : 'Reprovado por frequência'}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* ── RELATÓRIOS ───────────────────────────────────────────────────── */}
       {activeTab === 'relatorios' && (
