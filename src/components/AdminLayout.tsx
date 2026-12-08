@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { useOfflineSync } from '../hooks/useOfflineSync';
@@ -9,7 +9,6 @@ export const AdminLayout: React.FC = () => {
   const { darkMode, toggleDarkMode } = useDarkMode();
   const { isOnline, pendingLogs } = useOfflineSync();
   const navigate = useNavigate();
-  const location = useLocation();
   const [currentDate, setCurrentDate] = useState(() => new Date());
 
   const navItemClass = ({ isActive }: { isActive: boolean }) =>
@@ -100,9 +99,9 @@ export const AdminLayout: React.FC = () => {
                 Modelos de documentos
               </NavLink>
 
-              <NavLink to="/sigeduc-boletins" className={({ isActive }) => navItemClass({ isActive })}>
-                <span className="material-symbols-outlined text-lg">picture_as_pdf</span>
-                Boletins SIGEduc
+              <NavLink to="/frequency" className={({ isActive }) => navItemClass({ isActive })}>
+                <span className="material-symbols-outlined text-lg">bar_chart</span>
+                Frequência por turma
               </NavLink>
 
               <NavLink to="/workflow" className={({ isActive }) => navItemClass({ isActive })}>
@@ -115,24 +114,9 @@ export const AdminLayout: React.FC = () => {
                 Auditoria
               </NavLink>
 
-              <NavLink
-                to="/absences"
-                className={({ isActive }) => navItemClass({
-                  isActive: isActive && new URLSearchParams(location.search).get('aba') !== 'frequencia',
-                })}
-              >
+              <NavLink to="/absences" className={({ isActive }) => navItemClass({ isActive })}>
                 <span className="material-symbols-outlined text-lg">event_busy</span>
                 Faltas e Abonos
-              </NavLink>
-
-              <NavLink
-                to="/absences?aba=frequencia"
-                className={({ isActive }) => navItemClass({
-                  isActive: isActive && new URLSearchParams(location.search).get('aba') === 'frequencia',
-                })}
-              >
-                <span className="material-symbols-outlined text-lg">bar_chart</span>
-                Frequência por turma
               </NavLink>
 
               <NavLink to="/admin/users" className={({ isActive }) => navItemClass({ isActive })}>

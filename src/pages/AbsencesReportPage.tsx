@@ -115,10 +115,14 @@ interface FrequencyStoredRecord {
 const COLORS = ['#f59e0b', '#14b8a6']; 
 
 // ─── Main Component ───────────────────────────────────────────────────────────
-export const AbsencesReportPage: React.FC = () => {
+interface AbsencesReportPageProps {
+  standaloneFrequency?: boolean;
+}
+
+export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standaloneFrequency = false }) => {
   const [searchParams] = useSearchParams();
   // ── Tab State ───────────────────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'importacao' | 'historico' | 'diario' | 'frequencia' | 'relatorios' | 'planilha'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'importacao' | 'historico' | 'diario' | 'frequencia' | 'relatorios' | 'planilha'>(standaloneFrequency ? 'frequencia' : 'dashboard');
 
   // ── Data States ─────────────────────────────────────────────────────────────
   const [absences, setAbsences] = useState<AbsenceRecord[]>([]);
@@ -251,6 +255,11 @@ export const AbsencesReportPage: React.FC = () => {
   const [pendingSigeducTotal, setPendingSigeducTotal] = useState(0);
 
   useEffect(() => {
+    if (standaloneFrequency) {
+      setActiveTab('frequencia');
+      return;
+    }
+
     const tab = searchParams.get('aba');
     const filter = searchParams.get('filtro');
     const validTabs = ['dashboard', 'importacao', 'historico', 'diario', 'frequencia', 'relatorios', 'planilha'];
@@ -286,7 +295,7 @@ export const AbsencesReportPage: React.FC = () => {
       setEndDate(today);
       setFilterType(filter === 'hoje-faltas' ? 'FALTA_JUSTIFICADA' : 'ABONO');
     }
-  }, [searchParams]);
+  }, [searchParams, standaloneFrequency]);
 
   // ── Planilha State ──────────────────────────────────────────────────────────
   const [planilhaStartDate, setPlanilhaStartDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -1808,7 +1817,14 @@ export const AbsencesReportPage: React.FC = () => {
       )}
 
       {/* Header */}
-      <header className="mb-6 md:mb-8">
+      {standaloneFrequency && (
+        <header className="mb-6 rounded-2xl border border-red-200 bg-white p-5 shadow-sm dark:border-red-900/50 dark:bg-zinc-800">
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-red-600">Acompanhamento do ano letivo</p>
+          <h1 className="mt-2 text-2xl font-extrabold text-gray-900 dark:text-white">Frequência por turma</h1>
+          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Importe boletins SIGEduc e acompanhe os alunos em risco por frequência.</p>
+        </header>
+      )}
+      <header className={`mb-6 md:mb-8 ${standaloneFrequency ? 'hidden' : ''}`}>
         <div className="rounded-2xl bg-gradient-to-r from-emerald-500 via-emerald-600 to-amber-500 p-[1px] shadow-lg shadow-emerald-500/10">
           <div className="rounded-[15px] bg-white/90 dark:bg-zinc-800/90 backdrop-blur-sm px-4 py-4 md:px-6 md:py-5">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
