@@ -1554,8 +1554,7 @@ export const AbsencesReportPage: React.FC = () => {
     const extension = file.name.split('.').pop()?.toLowerCase();
 
     if (extension === 'pdf' || file.type === 'application/pdf') {
-      setActiveTab('frequencia');
-      await handleFrequencyBulletinImport(file);
+      alert('Boletins PDF devem ser importados pelo menu “Frequência por turma”. Esta área aceita apenas planilhas de faltas justificadas e abonos.');
       return;
     }
 
@@ -1874,13 +1873,6 @@ export const AbsencesReportPage: React.FC = () => {
                 Resumo
               </button>
               <button
-                onClick={() => setActiveTab('frequencia')}
-                className={`flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold transition-all flex-1 ${activeTab === 'frequencia' ? 'bg-red-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-zinc-700'}`}
-              >
-                <span className="material-symbols-outlined text-[18px]">priority_high</span>
-                Frequência
-              </button>
-              <button
                 onClick={() => setActiveTab('relatorios')}
                 className={`flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold transition-all flex-1 ${activeTab === 'relatorios' ? 'bg-violet-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:bg-slate-200 dark:hover:bg-zinc-700'}`}
               >
@@ -2015,7 +2007,7 @@ export const AbsencesReportPage: React.FC = () => {
                <span className="material-symbols-outlined">upload_file</span>
                Importação Inteligente
              </h3>
-             <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Arraste um CSV, XLS ou XLSX de faltas justificadas/abonos. PDFs de boletim SIGEduc serão encaminhados para a importação de frequência.</p>
+             <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Importe CSV, XLS ou XLSX de faltas justificadas/abonos. Para boletins PDF SIGEduc, use o menu Frequência por turma.</p>
            </div>
 
            {importValidation.length === 0 ? (
@@ -2026,13 +2018,13 @@ export const AbsencesReportPage: React.FC = () => {
                 <div className="w-16 h-16 bg-white dark:bg-zinc-900 rounded-full shadow-sm flex items-center justify-center mb-4">
                    <span className="material-symbols-outlined text-indigo-500 text-3xl">cloud_upload</span>
                 </div>
-                <p className="font-bold text-gray-700 dark:text-gray-200 text-lg mb-2">Arraste e solte um arquivo Excel, CSV ou PDF SIGEduc</p>
+                <p className="font-bold text-gray-700 dark:text-gray-200 text-lg mb-2">Arraste e solte um arquivo Excel ou CSV</p>
                 <p className="text-gray-400 text-sm mb-6">ou clique para selecionar manualmente</p>
                 <label className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3 rounded-xl font-bold cursor-pointer transition-colors shadow-sm">
                    Procurar Arquivo
                    <input
                      type="file"
-                     accept=".pdf,application/pdf,.csv,.xlsx,.xls"
+                     accept=".csv,.xlsx,.xls"
                      className="hidden"
                      onChange={e => {
                        const file = e.currentTarget.files?.[0];
