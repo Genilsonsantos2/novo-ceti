@@ -306,6 +306,8 @@ export const AbsencesReportPage: React.FC = () => {
   const [frequencyHistoryLoading, setFrequencyHistoryLoading] = useState(false);
   const [frequencySaving, setFrequencySaving] = useState(false);
   const [frequencyImportMessage, setFrequencyImportMessage] = useState('');
+  const [frequencyImportProcessing, setFrequencyImportProcessing] = useState(false);
+  const [frequencyImportProgress, setFrequencyImportProgress] = useState({ current: 0, total: 0 });
 
   // ── Diário State ────────────────────────────────────────────────────────────
   const [diarioDate, setDiarioDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -733,7 +735,10 @@ export const AbsencesReportPage: React.FC = () => {
   const handleFrequencyBulletinImport = async (file: File) => {
     setFrequencyImportError('');
     setFrequencyImportMessage('');
-    const extension = file.name.split('.').pop()?.toLowerCase();
+    const extension = file.type === 'application/pdf' ? 'pdf' : file.name.split('.').pop()?.toLowerCase();
+    const isPdf = extension === 'pdf';
+    setFrequencyImportProcessing(isPdf);
+    setFrequencyImportProgress({ current: 0, total: 0 });
 
     const processRows = (rows: Record<string, any>[]) => {
       const nonEmptyRows = rows.filter(row => Object.values(row || {}).some(value => String(value ?? '').trim() !== ''));
@@ -791,7 +796,9 @@ export const AbsencesReportPage: React.FC = () => {
 
     try {
       if (extension === 'pdf') {
-        const extracted = await extractSigeducPdf(file);
+        const extracted = await extractSigeducPdf(file, (current, total) => {
+          setFrequencyImportProgress({ current, total });
+        });
         if (extracted.length === 0) {
           setFrequencyImportError('Nenhum boletim SIGEduc foi reconhecido neste PDF. Verifique se o arquivo contém texto selecionável e está no formato de boletim esperado.');
           return;
@@ -839,6 +846,8 @@ export const AbsencesReportPage: React.FC = () => {
       setFrequencyImportError('Formato não suportado. Envie um boletim SIGEduc em PDF ou uma planilha CSV, XLS ou XLSX.');
     } catch (error: any) {
       setFrequencyImportError(`Erro ao importar boletim: ${error.message}`);
+    } finally {
+      if (isPdf) setFrequencyImportProcessing(false);
     }
   };
 
@@ -2007,7 +2016,16 @@ export const AbsencesReportPage: React.FC = () => {
                 <p className="text-gray-400 text-sm mb-6">ou clique para selecionar manualmente</p>
                 <label className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3 rounded-xl font-bold cursor-pointer transition-colors shadow-sm">
                    Procurar Arquivo
-                   <input type="file" accept=".pdf,application/pdf,.csv,.xlsx,.xls" className="hidden" onChange={e => e.target.files && parseImportFile(e.target.files[0])} />
+                   <input
+                     type="file"
+                     accept=".pdf,application/pdf,.csv,.xlsx,.xls"
+                     className="hidden"
+                     onChange={e => {
+                       const file = e.currentTarget.files?.[0];
+                       e.currentTarget.value = '';
+                       if (file) void parseImportFile(file);
+                     }}
+                   />
                 </label>
              </div>
            ) : (
@@ -2603,10 +2621,20 @@ export const AbsencesReportPage: React.FC = () => {
             {frequencyHistoryLoading && <p role="status" className="mt-2 text-xs font-semibold text-gray-500">Carregando histórico compartilhado...</p>}
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              <label className={`inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white ${frequencySaving ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-red-700'}`}>
+              <label className={`inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white ${frequencySaving || frequencyImportProcessing ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-red-700'}`}>
                 <span className="material-symbols-outlined text-lg">upload_file</span>
                 Importar boletim da turma
-                <input type="file" accept=".pdf,application/pdf,.csv,.xlsx,.xls" disabled={frequencySaving} className="hidden" onChange={e => e.target.files?.[0] && handleFrequencyBulletinImport(e.target.files[0])} />
+                <input
+                  type="file"
+                  accept=".pdf,application/pdf,.csv,.xlsx,.xls"
+                  disabled={frequencySaving || frequencyImportProcessing}
+                  className="hidden"
+                  onChange={e => {
+                    const file = e.currentTarget.files?.[0];
+                    e.currentTarget.value = '';
+                    if (file) void handleFrequencyBulletinImport(file);
+                  }}
+                />
               </label>
               <span className="text-xs text-gray-500 dark:text-gray-400">PDF SIGEduc, CSV ou Excel</span>
               {frequencyUploadFileName && !selectedFrequencyImportId && frequencyBulletinRows.length > 0 && (
@@ -2630,6 +2658,11 @@ export const AbsencesReportPage: React.FC = () => {
                 </button>
               )}
             </div>
+            {frequencyImportProcessing && (
+              <p role="status" aria-live="polite" className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900">
+                Lendo o boletim PDF{frequencyImportProgress.total > 0 ? ` — página ${frequencyImportProgress.current} de ${frequencyImportProgress.total}` : ''}. Aguarde...
+              </p>
+            )}
             {frequencyImportMessage && <p role="status" className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{frequencyImportMessage}</p>}
             {frequencyImportError && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{frequencyImportError}</p>}
           </div>
