@@ -86,7 +86,7 @@ interface FrequencyBulletinRow {
   grade: string;
   schoolDays: number;
   absences: number;
-  frequency: number;
+  frequency: number | null;
   source: 'SISTEMA' | 'BOLETIM';
 }
 
@@ -124,10 +124,15 @@ export const AbsencesReportPage: React.FC = () => {
     return format(d, 'yyyy-MM-dd');
   });
   const [reportEndDate, setReportEndDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [frequencyStartDate, setFrequencyStartDate] = useState(() => `${new Date().getFullYear()}-01-01`);
+  const [frequencyEndDate, setFrequencyEndDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [reportGradeFilter, setReportGradeFilter] = useState<'ALL' | string>('ALL');
   const [schoolCalendarPeriod, setSchoolCalendarPeriod] = useState<SchoolCalendarPeriod[]>([]);
   const [schoolCalendarError, setSchoolCalendarError] = useState('');
   const [schoolCalendarLoading, setSchoolCalendarLoading] = useState(false);
+  const [frequencyCalendarPeriod, setFrequencyCalendarPeriod] = useState<SchoolCalendarPeriod[]>([]);
+  const [frequencyCalendarError, setFrequencyCalendarError] = useState('');
+  const [frequencyCalendarLoading, setFrequencyCalendarLoading] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -196,6 +201,25 @@ export const AbsencesReportPage: React.FC = () => {
       });
     return () => { active = false; };
   }, [reportStartDate, reportEndDate]);
+
+  useEffect(() => {
+      if (!frequencyStartDate || !frequencyEndDate || frequencyStartDate > frequencyEndDate) {
+        setFrequencyCalendarPeriod([]);
+        return;
+      }
+      let active = true;
+      setFrequencyCalendarLoading(true);
+      supabase.from('school_calendar_events').select('start_date, end_date, affects_school_days')
+        .lte('start_date', frequencyEndDate)
+        .gte('end_date', frequencyStartDate)
+        .then(({ data, error }) => {
+          if (!active) return;
+          setFrequencyCalendarPeriod((data || []) as SchoolCalendarPeriod[]);
+          setFrequencyCalendarError(error ? 'Calendário escolar indisponível; confirme os dias letivos no boletim.' : '');
+          setFrequencyCalendarLoading(false);
+        });
+      return () => { active = false; };
+  }, [frequencyStartDate, frequencyEndDate]);
 
   // ── Filters ─────────────────────────────────────────────────────────────────
   const [filterType, setFilterType] = useState<'ALL' | 'FALTA_JUSTIFICADA' | 'ABONO'>('ALL');
@@ -300,7 +324,7 @@ export const AbsencesReportPage: React.FC = () => {
     return () => {
       supabase.removeChannel(subscription);
     };
-  }, [startDate, endDate, reportStartDate, reportEndDate]);
+  }, [startDate, endDate, reportStartDate, reportEndDate, frequencyStartDate, frequencyEndDate]);
 
   useEffect(() => {
     fetchAllStudents();
@@ -336,8 +360,8 @@ export const AbsencesReportPage: React.FC = () => {
   };
 
   const fetchAbsences = async () => {
-    const queryStartDate = [startDate, reportStartDate].filter(Boolean).sort()[0] || startDate;
-    const queryEndDate = [endDate, reportEndDate].filter(Boolean).sort().at(-1) || endDate;
+    const queryStartDate = [startDate, reportStartDate, frequencyStartDate].filter(Boolean).sort()[0] || startDate;
+    const queryEndDate = [endDate, reportEndDate, frequencyEndDate].filter(Boolean).sort().at(-1) || endDate;
     const { data, error } = await supabase
       .from('student_absences')
       .select('*, students(full_name, enrollment_id, grade, photo_url), absence_guest_students(full_name, grade)')
@@ -514,6 +538,16 @@ export const AbsencesReportPage: React.FC = () => {
     }).length;
   }, [reportStartDate, reportEndDate, schoolCalendarPeriod, schoolCalendarError]);
 
+  const frequencySchoolDays = useMemo(() => {
+    if (!frequencyStartDate || !frequencyEndDate || frequencyStartDate > frequencyEndDate || frequencyCalendarError || frequencyCalendarLoading) return null;
+    return eachDayOfInterval({ start: parseISO(frequencyStartDate), end: parseISO(frequencyEndDate) }).filter(day => {
+      const weekday = day.getDay();
+      if (weekday === 0 || weekday === 6) return false;
+      const date = format(day, 'yyyy-MM-dd');
+      return !frequencyCalendarPeriod.some(event => event.affects_school_days && event.start_date <= date && event.end_date >= date);
+    }).length;
+  }, [frequencyStartDate, frequencyEndDate, frequencyCalendarPeriod, frequencyCalendarError, frequencyCalendarLoading]);
+
   const frequencyRows = useMemo(() => {
     const students = allStudents.filter(student =>
       frequencyGrade === 'ALL' || student.grade === frequencyGrade
@@ -523,36 +557,51 @@ export const AbsencesReportPage: React.FC = () => {
       student.enrollment_id.toLowerCase().includes(frequencySearch.toLowerCase())
     );
 
-    const schoolDays = reportSchoolDays && reportSchoolDays > 0 ? reportSchoolDays : 0;
-    return students.map(student => {
-      const bulletin = frequencyBulletinRows.find(row =>
+    const importedByStudentId = new Map<string, FrequencyBulletinRow>();
+    const unmatchedImports: FrequencyBulletinRow[] = [];
+    for (const row of frequencyBulletinRows) {
+      const matchedStudent = allStudents.find(student =>
         (row.enrollmentId && normalizeText(row.enrollmentId) === normalizeText(student.enrollment_id)) ||
         normalizeText(row.studentName) === normalizeText(student.full_name)
       );
-      const absences = absences.filter(record =>
+      const rowGrade = row.grade || matchedStudent?.grade || '';
+      if (frequencyGrade !== 'ALL' && rowGrade !== frequencyGrade) continue;
+      if (frequencySearch &&
+        !row.studentName.toLowerCase().includes(frequencySearch.toLowerCase()) &&
+        !row.enrollmentId.toLowerCase().includes(frequencySearch.toLowerCase())) continue;
+      if (matchedStudent) importedByStudentId.set(matchedStudent.id, row);
+      else unmatchedImports.push({ ...row, grade: rowGrade });
+    }
+
+    const systemRows = students.map(student => {
+      const bulletin = importedByStudentId.get(student.id);
+      const studentAbsences = new Set(absences.filter(record =>
         record.student_id === student.id &&
         record.type === 'FALTA_JUSTIFICADA' &&
-        (!reportStartDate || record.date >= reportStartDate) &&
-        (!reportEndDate || record.date <= reportEndDate)
-      ).length;
+        record.date >= frequencyStartDate &&
+        record.date <= frequencyEndDate
+      ).map(record => record.date)).size;
       const frequency = bulletin
         ? bulletin.frequency
-        : schoolDays > 0
-          ? Math.max(0, ((schoolDays - absences) / schoolDays) * 100)
-          : 0;
+        : frequencySchoolDays && frequencySchoolDays > 0
+          ? Math.max(0, ((frequencySchoolDays - studentAbsences) / frequencySchoolDays) * 100)
+          : null;
 
       return {
         studentId: student.id,
         enrollmentId: student.enrollment_id,
         studentName: student.full_name,
         grade: student.grade,
-        schoolDays: bulletin?.schoolDays || schoolDays,
-        absences: bulletin?.absences ?? absences,
+        schoolDays: bulletin?.schoolDays || frequencySchoolDays || 0,
+        absences: bulletin?.absences ?? studentAbsences,
         frequency,
         source: bulletin?.source || 'SISTEMA',
       } as FrequencyBulletinRow;
-    }).sort((a, b) => a.frequency - b.frequency);
-  }, [allStudents, frequencyGrade, frequencySearch, frequencyBulletinRows, absences, reportStartDate, reportEndDate, reportSchoolDays]);
+    });
+
+    return [...systemRows, ...unmatchedImports]
+      .sort((a, b) => (a.frequency ?? Infinity) - (b.frequency ?? Infinity));
+  }, [allStudents, frequencyGrade, frequencySearch, frequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
 
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
   const allGrades = useMemo(() => {
@@ -615,7 +664,7 @@ export const AbsencesReportPage: React.FC = () => {
         }
 
         const absences = Number(String(absencesValue ?? '').replace(',', '.')) || 0;
-        const schoolDays = Number(String(schoolDaysValue ?? '').replace(',', '.')) || (reportSchoolDays || 0);
+        const schoolDays = Number(String(schoolDaysValue ?? '').replace(',', '.')) || (frequencySchoolDays || 0);
         if (!Number.isFinite(frequency) && schoolDays > 0) {
           frequency = Math.max(0, ((schoolDays - absences) / schoolDays) * 100);
         }
@@ -2216,18 +2265,18 @@ export const AbsencesReportPage: React.FC = () => {
           <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-sm dark:border-red-900/50 dark:bg-zinc-800">
             <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
               <div>
-                <p className="text-xs font-bold uppercase tracking-[0.2em] text-red-600">Fim do ano letivo</p>
-                <h3 className="mt-2 text-xl font-extrabold text-gray-900 dark:text-white">Painel de frequência e reprovação</h3>
-                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Estudantes abaixo do limite informado ficam destacados para análise da turma.</p>
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-red-600">Acompanhamento do ano letivo</p>
+                <h3 className="mt-2 text-xl font-extrabold text-gray-900 dark:text-white">Painel de frequência por turma</h3>
+                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Use os boletins para acompanhar a frequência oficial e investigar os alunos em alerta.</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
                   Início
-                  <input type="date" value={reportStartDate} onChange={e => setReportStartDate(e.target.value)} className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-gray-700" />
+                  <input type="date" value={frequencyStartDate} onChange={e => setFrequencyStartDate(e.target.value)} className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-gray-700" />
                 </label>
                 <label className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
                   Fim
-                  <input type="date" value={reportEndDate} onChange={e => setReportEndDate(e.target.value)} className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-gray-700" />
+                  <input type="date" value={frequencyEndDate} onChange={e => setFrequencyEndDate(e.target.value)} className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-gray-700" />
                 </label>
                 <select value={frequencyGrade} onChange={e => setFrequencyGrade(e.target.value)} className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
                   <option value="ALL">Todas as turmas</option>
@@ -2236,7 +2285,7 @@ export const AbsencesReportPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
               <label className="rounded-xl border border-gray-200 p-3 dark:border-zinc-700">
                 <span className="block text-xs font-bold uppercase text-gray-500">Limite mínimo</span>
                 <div className="mt-1 flex items-center gap-2">
@@ -2249,14 +2298,25 @@ export const AbsencesReportPage: React.FC = () => {
                 <input type="search" value={frequencySearch} onChange={e => setFrequencySearch(e.target.value)} placeholder="Nome ou matrícula" className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
               </label>
               <div className="flex flex-col justify-center rounded-xl border border-red-200 bg-red-50 p-3">
-                <span className="text-xs font-bold uppercase text-red-700">Abaixo do limite</span>
-                <span className="mt-1 text-3xl font-black text-red-700">{frequencyRows.filter(row => row.frequency < frequencyThreshold).length}</span>
+                <span className="text-xs font-bold uppercase text-red-700">Abaixo de {frequencyThreshold}%</span>
+                <span className="mt-1 text-3xl font-black text-red-700">{frequencyRows.filter(row => row.frequency !== null && row.frequency < frequencyThreshold).length}</span>
               </div>
               <div className="flex flex-col justify-center rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
                 <span className="text-xs font-bold uppercase text-gray-600 dark:text-gray-300">Alunos analisados</span>
                 <span className="mt-1 text-3xl font-black text-gray-800 dark:text-white">{frequencyRows.length}</span>
               </div>
+              <div className="flex flex-col justify-center rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <span className="text-xs font-bold uppercase text-amber-800">Sem dados confiáveis</span>
+                <span className="mt-1 text-3xl font-black text-amber-800">{frequencyRows.filter(row => row.frequency === null).length}</span>
+              </div>
             </div>
+
+            {frequencyCalendarError && <p role="status" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">{frequencyCalendarError}</p>}
+            {!frequencyBulletinRows.length && !frequencyCalendarError && (
+              <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900">
+                Sem boletim importado, a frequência é apenas uma estimativa com base nas faltas lançadas e nos dias úteis do período. Confirme no boletim antes de concluir a situação do estudante.
+              </p>
+            )}
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700">
@@ -2293,9 +2353,11 @@ export const AbsencesReportPage: React.FC = () => {
                 {frequencyRows.length === 0 ? (
                   <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-500">Nenhum aluno encontrado para os filtros selecionados.</td></tr>
                 ) : frequencyRows.map(row => {
-                  const approved = row.frequency >= frequencyThreshold;
+                  const hasFrequency = row.frequency !== null;
+                  const belowThreshold = hasFrequency && row.frequency < frequencyThreshold;
+                  const confirmed = row.source === 'BOLETIM';
                   return (
-                    <tr key={row.studentId || `${row.enrollmentId}-${row.studentName}`} className={approved ? '' : 'bg-red-50/70 dark:bg-red-950/20'}>
+                    <tr key={row.studentId || `${row.enrollmentId}-${row.studentName}`} className={belowThreshold ? 'bg-red-50/70 dark:bg-red-950/20' : ''}>
                       <td className="px-4 py-3">
                         <div className="font-bold text-gray-800 dark:text-gray-100">{row.studentName}</div>
                         <div className="mt-0.5 text-xs text-gray-500">{row.enrollmentId || 'Sem matrícula'} · {row.source === 'BOLETIM' ? 'Boletim' : 'Sistema'}</div>
@@ -2304,10 +2366,18 @@ export const AbsencesReportPage: React.FC = () => {
                       <td className="px-4 py-3 text-center font-bold text-gray-700 dark:text-gray-300">{row.schoolDays || '—'}</td>
                       <td className="px-4 py-3 text-center font-bold text-amber-700">{row.absences}</td>
                       <td className="px-4 py-3 text-center">
-                        <span className={`rounded-full px-3 py-1 text-sm font-black ${approved ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>{row.frequency.toFixed(1)}%</span>
+                        <span className={`rounded-full px-3 py-1 text-sm font-black ${!hasFrequency ? 'bg-gray-100 text-gray-600' : belowThreshold ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>{hasFrequency ? `${row.frequency.toFixed(1)}%` : '—'}</span>
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <span className={`rounded-full px-3 py-1 text-xs font-black ${approved ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'}`}>{approved ? 'Regular' : 'Reprovado por frequência'}</span>
+                        <span className={`rounded-full px-3 py-1 text-xs font-black ${
+                          !hasFrequency ? 'bg-gray-200 text-gray-700' :
+                          belowThreshold ? (confirmed ? 'bg-red-600 text-white' : 'bg-amber-500 text-white') :
+                          confirmed ? 'bg-emerald-600 text-white' : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {!hasFrequency ? 'Importe o boletim' :
+                            belowThreshold ? (confirmed ? `Abaixo de ${frequencyThreshold}% no boletim` : 'Alerta: confirmar no boletim') :
+                            confirmed ? 'Regular pelo boletim' : 'Estimativa; confirmar'}
+                        </span>
                       </td>
                     </tr>
                   );
