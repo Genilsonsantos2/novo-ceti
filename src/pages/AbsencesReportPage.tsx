@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx';
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 import { exportElementToPDF } from '../utils/exportUtils';
 import { buildAiSuggestion, getAiAbsenceRecommendation } from '../lib/aiAbsenceAssist';
+import { extractSigeducPdf } from '../utils/sigeducPdf';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface AbsenceRecord {
@@ -789,6 +790,24 @@ export const AbsencesReportPage: React.FC = () => {
     };
 
     try {
+      if (extension === 'pdf') {
+        const extracted = await extractSigeducPdf(file);
+        if (extracted.length === 0) {
+          setFrequencyImportError('Nenhum boletim SIGEduc foi reconhecido neste PDF. Verifique se o arquivo contém texto selecionável e está no formato de boletim esperado.');
+          return;
+        }
+
+        processRows(extracted.map(({ student }) => ({
+          'Matrícula': student.matricula,
+          'Aluno': student.nome,
+          'Turma': student.turma,
+          'Frequência': student.frequencia ?? '',
+          'Faltas': student.faltasGlobais ?? '',
+          'Dias Letivos': student.diasLetivos ?? '',
+        })));
+        return;
+      }
+
       if (extension === 'csv') {
         Papa.parse(file, {
           header: true,
@@ -817,7 +836,7 @@ export const AbsencesReportPage: React.FC = () => {
         return;
       }
 
-      setFrequencyImportError('Formato não suportado. Envie um arquivo CSV, XLS ou XLSX.');
+      setFrequencyImportError('Formato não suportado. Envie um boletim SIGEduc em PDF ou uma planilha CSV, XLS ou XLSX.');
     } catch (error: any) {
       setFrequencyImportError(`Erro ao importar boletim: ${error.message}`);
     }
@@ -1511,6 +1530,12 @@ export const AbsencesReportPage: React.FC = () => {
   const parseImportFile = async (file: File) => {
     const extension = file.name.split('.').pop()?.toLowerCase();
 
+    if (extension === 'pdf' || file.type === 'application/pdf') {
+      setActiveTab('frequencia');
+      await handleFrequencyBulletinImport(file);
+      return;
+    }
+
     const cleanRows = (rows: Record<string, any>[]) => {
       return rows.filter(row => {
         const values = Object.values(row || {}).map(v => String(v ?? '').trim());
@@ -1965,9 +1990,9 @@ export const AbsencesReportPage: React.FC = () => {
            <div className="mb-6">
              <h3 className="text-xl font-bold text-indigo-700 dark:text-indigo-400 flex items-center gap-2">
                <span className="material-symbols-outlined">upload_file</span>
-               Importação Inteligente (CSV)
+               Importação Inteligente
              </h3>
-             <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Arraste seu arquivo CSV, XLS ou XLSX exportado para cá. Nós faremos a validação por nome ou matrícula antes de salvar.</p>
+             <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Arraste um CSV, XLS ou XLSX de faltas justificadas/abonos. PDFs de boletim SIGEduc serão encaminhados para a importação de frequência.</p>
            </div>
 
            {importValidation.length === 0 ? (
@@ -1978,11 +2003,11 @@ export const AbsencesReportPage: React.FC = () => {
                 <div className="w-16 h-16 bg-white dark:bg-zinc-900 rounded-full shadow-sm flex items-center justify-center mb-4">
                    <span className="material-symbols-outlined text-indigo-500 text-3xl">cloud_upload</span>
                 </div>
-                <p className="font-bold text-gray-700 dark:text-gray-200 text-lg mb-2">Arraste e solte o arquivo Excel ou CSV</p>
+                <p className="font-bold text-gray-700 dark:text-gray-200 text-lg mb-2">Arraste e solte um arquivo Excel, CSV ou PDF SIGEduc</p>
                 <p className="text-gray-400 text-sm mb-6">ou clique para selecionar manualmente</p>
                 <label className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3 rounded-xl font-bold cursor-pointer transition-colors shadow-sm">
                    Procurar Arquivo
-                   <input type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={e => e.target.files && parseImportFile(e.target.files[0])} />
+                   <input type="file" accept=".pdf,application/pdf,.csv,.xlsx,.xls" className="hidden" onChange={e => e.target.files && parseImportFile(e.target.files[0])} />
                 </label>
              </div>
            ) : (
@@ -2581,8 +2606,9 @@ export const AbsencesReportPage: React.FC = () => {
               <label className={`inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white ${frequencySaving ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-red-700'}`}>
                 <span className="material-symbols-outlined text-lg">upload_file</span>
                 Importar boletim da turma
-                <input type="file" accept=".csv,.xlsx,.xls" disabled={frequencySaving} className="hidden" onChange={e => e.target.files?.[0] && handleFrequencyBulletinImport(e.target.files[0])} />
+                <input type="file" accept=".pdf,application/pdf,.csv,.xlsx,.xls" disabled={frequencySaving} className="hidden" onChange={e => e.target.files?.[0] && handleFrequencyBulletinImport(e.target.files[0])} />
               </label>
+              <span className="text-xs text-gray-500 dark:text-gray-400">PDF SIGEduc, CSV ou Excel</span>
               {frequencyUploadFileName && !selectedFrequencyImportId && frequencyBulletinRows.length > 0 && (
                 <button
                   type="button"

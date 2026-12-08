@@ -99,6 +99,11 @@ export const AdminLayout: React.FC = () => {
                 Modelos de documentos
               </NavLink>
 
+              <NavLink to="/sigeduc-boletins" className={({ isActive }) => navItemClass({ isActive })}>
+                <span className="material-symbols-outlined text-lg">picture_as_pdf</span>
+                Boletins SIGEduc
+              </NavLink>
+
               <NavLink to="/workflow" className={({ isActive }) => navItemClass({ isActive })}>
                 <span className="material-symbols-outlined text-lg">account_tree</span>
                 Processos
