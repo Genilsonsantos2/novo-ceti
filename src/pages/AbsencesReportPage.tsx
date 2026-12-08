@@ -90,6 +90,25 @@ interface FrequencyBulletinRow {
   source: 'SISTEMA' | 'BOLETIM';
 }
 
+interface FrequencyImportBatch {
+  id: string;
+  period_start_date: string;
+  period_end_date: string;
+  grade: string | null;
+  file_name: string;
+  created_at: string;
+}
+
+interface FrequencyStoredRecord {
+  student_id: string | null;
+  enrollment_id: string;
+  student_name: string;
+  grade: string;
+  school_days: number;
+  absence_count: number;
+  frequency: number | string;
+}
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Amber for Faltas, Teal for Abonos
 const COLORS = ['#f59e0b', '#14b8a6']; 
@@ -280,6 +299,12 @@ export const AbsencesReportPage: React.FC = () => {
   const [frequencySearch, setFrequencySearch] = useState('');
   const [frequencyBulletinRows, setFrequencyBulletinRows] = useState<FrequencyBulletinRow[]>([]);
   const [frequencyImportError, setFrequencyImportError] = useState('');
+  const [frequencyImportBatches, setFrequencyImportBatches] = useState<FrequencyImportBatch[]>([]);
+  const [selectedFrequencyImportId, setSelectedFrequencyImportId] = useState('');
+  const [frequencyUploadFileName, setFrequencyUploadFileName] = useState('');
+  const [frequencyHistoryLoading, setFrequencyHistoryLoading] = useState(false);
+  const [frequencySaving, setFrequencySaving] = useState(false);
+  const [frequencyImportMessage, setFrequencyImportMessage] = useState('');
 
   // ── Diário State ────────────────────────────────────────────────────────────
   const [diarioDate, setDiarioDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -330,6 +355,63 @@ export const AbsencesReportPage: React.FC = () => {
     fetchAllStudents();
     fetchGuestStudents();
     fetchPendingSigeducTotal();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadLatestFrequencyImport = async () => {
+      setFrequencyHistoryLoading(true);
+      const { data: imports, error: importError } = await supabase
+        .from('student_frequency_imports')
+        .select('id, period_start_date, period_end_date, grade, file_name, created_at')
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (!active) return;
+      if (importError) {
+        setFrequencyImportError(`Não foi possível carregar o histórico compartilhado. Aplique a migração supabase_frequency_tracking_migration.sql no Supabase. Detalhe: ${importError.message}`);
+        setFrequencyHistoryLoading(false);
+        return;
+      }
+
+      const batches = (imports || []) as FrequencyImportBatch[];
+      setFrequencyImportBatches(batches);
+      const latest = batches[0];
+      if (!latest) {
+        setFrequencyHistoryLoading(false);
+        return;
+      }
+
+      setSelectedFrequencyImportId(latest.id);
+      setFrequencyStartDate(latest.period_start_date);
+      setFrequencyEndDate(latest.period_end_date);
+      if (latest.grade) setFrequencyGrade(latest.grade);
+
+      const { data: records, error: recordsError } = await supabase
+        .from('student_frequency_records')
+        .select('student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
+        .eq('import_id', latest.id);
+
+      if (!active) return;
+      if (recordsError) {
+        setFrequencyImportError(`Não foi possível carregar os dados deste boletim: ${recordsError.message}`);
+      } else {
+        setFrequencyBulletinRows(((records || []) as FrequencyStoredRecord[]).map(record => ({
+          studentId: record.student_id,
+          enrollmentId: record.enrollment_id,
+          studentName: record.student_name,
+          grade: record.grade,
+          schoolDays: record.school_days,
+          absences: record.absence_count,
+          frequency: Number(record.frequency),
+          source: 'BOLETIM',
+        })));
+      }
+      setFrequencyHistoryLoading(false);
+    };
+
+    loadLatestFrequencyImport();
+    return () => { active = false; };
   }, []);
 
   // ── Data Fetching ───────────────────────────────────────────────────────────
@@ -609,6 +691,15 @@ export const AbsencesReportPage: React.FC = () => {
     return Array.from(set).sort();
   }, [allStudents, guestStudents]);
 
+  const frequencyGrades = useMemo(() => {
+    const grades = new Set([
+      ...allGrades,
+      ...frequencyImportBatches.map(batch => batch.grade || ''),
+      ...frequencyBulletinRows.map(row => row.grade),
+    ].filter(Boolean));
+    return Array.from(grades).sort();
+  }, [allGrades, frequencyImportBatches, frequencyBulletinRows]);
+
   const planilhaStudents = useMemo(() => {
     const search = planilhaSearch.trim().toLowerCase();
     const registeredStudents = search
@@ -640,9 +731,11 @@ export const AbsencesReportPage: React.FC = () => {
 
   const handleFrequencyBulletinImport = async (file: File) => {
     setFrequencyImportError('');
+    setFrequencyImportMessage('');
     const extension = file.name.split('.').pop()?.toLowerCase();
 
     const processRows = (rows: Record<string, any>[]) => {
+      const nonEmptyRows = rows.filter(row => Object.values(row || {}).some(value => String(value ?? '').trim() !== ''));
       const parsed = rows.map(row => {
         const enrollmentId = String(getRowValue(row, ['Matrícula', 'Matricula', 'RM', 'Matrícula (RM)', 'RM Aluno', 'MATRICULA']) || '').trim();
         const studentName = String(getRowValue(row, ['Aluno', 'Nome', 'Nome Completo', 'Nome do Aluno', 'ALUNO', 'NOME']) || '').trim();
@@ -676,7 +769,7 @@ export const AbsencesReportPage: React.FC = () => {
           studentId: matched?.id || null,
           enrollmentId: enrollmentId || matched?.enrollment_id || '',
           studentName: studentName || matched?.full_name || '',
-          grade: grade || matched?.grade || '',
+          grade: grade || matched?.grade || (frequencyGrade !== 'ALL' ? frequencyGrade : ''),
           schoolDays,
           absences,
           frequency: Math.min(100, Math.max(0, frequency)),
@@ -689,6 +782,10 @@ export const AbsencesReportPage: React.FC = () => {
         return;
       }
       setFrequencyBulletinRows(parsed);
+      setSelectedFrequencyImportId('');
+      setFrequencyUploadFileName(file.name);
+      const skippedRows = Math.max(0, nonEmptyRows.length - parsed.length);
+      setFrequencyImportMessage(`${parsed.length} estudante(s) identificado(s)${skippedRows ? `; ${skippedRows} linha(s) ignorada(s), confira o boletim` : ''}. Salve o boletim para compartilhar com a equipe.`);
     };
 
     try {
@@ -724,6 +821,139 @@ export const AbsencesReportPage: React.FC = () => {
     } catch (error: any) {
       setFrequencyImportError(`Erro ao importar boletim: ${error.message}`);
     }
+  };
+
+  const handleSaveFrequencyBulletin = async () => {
+    if (!frequencyBulletinRows.length || !frequencyUploadFileName) {
+      setFrequencyImportError('Importe um boletim antes de salvar.');
+      return;
+    }
+    if (!frequencyStartDate || !frequencyEndDate || frequencyStartDate > frequencyEndDate) {
+      setFrequencyImportError('Informe um período válido para este boletim.');
+      return;
+    }
+
+    setFrequencySaving(true);
+    setFrequencyImportError('');
+    setFrequencyImportMessage('');
+
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData.user) {
+      setFrequencyImportError(`Não foi possível identificar o usuário conectado: ${authError?.message || 'sessão expirada'}`);
+      setFrequencySaving(false);
+      return;
+    }
+
+    const batchId = crypto.randomUUID();
+    const distinctGrades = [...new Set(frequencyBulletinRows.map(row => row.grade).filter(Boolean))];
+    const batchGrade = frequencyGrade !== 'ALL'
+      ? frequencyGrade
+      : distinctGrades.length === 1 ? distinctGrades[0] : null;
+    const batch: FrequencyImportBatch = {
+      id: batchId,
+      period_start_date: frequencyStartDate,
+      period_end_date: frequencyEndDate,
+      grade: batchGrade,
+      file_name: frequencyUploadFileName,
+      created_at: new Date().toISOString(),
+    };
+
+    const { error: batchError } = await supabase.from('student_frequency_imports').insert({
+      ...batch,
+      created_by: authData.user.id,
+    });
+    if (batchError) {
+      setFrequencyImportError(`Não foi possível salvar o boletim compartilhado. Confirme se a migração do painel foi aplicada no Supabase. Detalhe: ${batchError.message}`);
+      setFrequencySaving(false);
+      return;
+    }
+
+    const recordsToSave = frequencyBulletinRows.map(row => ({
+      import_id: batchId,
+      student_id: row.studentId,
+      enrollment_id: row.enrollmentId,
+      student_name: row.studentName,
+      grade: row.grade || batchGrade || '',
+      school_days: Math.max(0, Math.round(row.schoolDays)),
+      absence_count: Math.max(0, Math.round(row.absences)),
+      frequency: Number(row.frequency?.toFixed(2)),
+    }));
+    const { error: recordsError } = await supabase.from('student_frequency_records').insert(recordsToSave);
+    if (recordsError) {
+      const { error: rollbackError } = await supabase.from('student_frequency_imports').delete().eq('id', batchId);
+      const rollbackMessage = rollbackError ? ` A limpeza do lote também falhou: ${rollbackError.message}` : '';
+      setFrequencyImportError(`Não foi possível salvar os estudantes do boletim: ${recordsError.message}.${rollbackMessage}`);
+      setFrequencySaving(false);
+      return;
+    }
+
+    setFrequencyImportBatches(previous => [batch, ...previous]);
+    setSelectedFrequencyImportId(batchId);
+    setFrequencyBulletinRows(rows => rows.map(row => ({ ...row, grade: row.grade || batchGrade || '', source: 'BOLETIM' })));
+    setFrequencyImportMessage('Boletim salvo no histórico compartilhado; a equipe autorizada já pode consultá-lo.');
+    setFrequencySaving(false);
+  };
+
+  const handleSelectFrequencyImport = async (importId: string) => {
+    setSelectedFrequencyImportId(importId);
+    setFrequencyImportError('');
+    setFrequencyImportMessage('');
+    if (!importId) {
+      setFrequencyBulletinRows([]);
+      setFrequencyUploadFileName('');
+      return;
+    }
+
+    const batch = frequencyImportBatches.find(item => item.id === importId);
+    if (!batch) {
+      setFrequencyImportError('O boletim selecionado não está disponível no histórico.');
+      return;
+    }
+
+    setFrequencyHistoryLoading(true);
+    setFrequencyBulletinRows([]);
+    const { data, error } = await supabase
+      .from('student_frequency_records')
+      .select('student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
+      .eq('import_id', importId);
+    if (error) {
+      setFrequencyImportError(`Não foi possível carregar o boletim selecionado: ${error.message}`);
+      setFrequencyHistoryLoading(false);
+      return;
+    }
+
+    setFrequencyStartDate(batch.period_start_date);
+    setFrequencyEndDate(batch.period_end_date);
+    if (batch.grade) setFrequencyGrade(batch.grade);
+    setFrequencyUploadFileName(batch.file_name);
+    setFrequencyBulletinRows(((data || []) as FrequencyStoredRecord[]).map(record => ({
+      studentId: record.student_id,
+      enrollmentId: record.enrollment_id,
+      studentName: record.student_name,
+      grade: record.grade,
+      schoolDays: record.school_days,
+      absences: record.absence_count,
+      frequency: Number(record.frequency),
+      source: 'BOLETIM',
+    })));
+    setFrequencyHistoryLoading(false);
+  };
+
+  const handleRefreshFrequencyHistory = async () => {
+    setFrequencyHistoryLoading(true);
+    setFrequencyImportError('');
+    const { data, error } = await supabase
+      .from('student_frequency_imports')
+      .select('id, period_start_date, period_end_date, grade, file_name, created_at')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    if (error) {
+      setFrequencyImportError(`Não foi possível atualizar o histórico compartilhado: ${error.message}`);
+    } else {
+      setFrequencyImportBatches((data || []) as FrequencyImportBatch[]);
+    }
+    setFrequencyHistoryLoading(false);
   };
 
   const downloadFrequencyTemplate = () => {
@@ -2318,22 +2548,63 @@ export const AbsencesReportPage: React.FC = () => {
               </p>
             )}
 
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
+              <label className="flex-1 text-xs font-bold text-gray-600 dark:text-gray-300">
+                Histórico compartilhado de boletins
+                <select
+                  value={selectedFrequencyImportId}
+                  onChange={event => handleSelectFrequencyImport(event.target.value)}
+                  disabled={frequencyHistoryLoading}
+                  className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm font-semibold text-gray-800 disabled:opacity-60 dark:border-zinc-600 dark:bg-zinc-900 dark:text-gray-100"
+                >
+                  <option value="">Usar estimativa do sistema</option>
+                  {frequencyImportBatches.map(batch => (
+                    <option key={batch.id} value={batch.id}>
+                      {batch.grade || 'Todas as turmas'} · {format(parseISO(batch.period_start_date), 'dd/MM/yyyy')} a {format(parseISO(batch.period_end_date), 'dd/MM/yyyy')} · {format(parseISO(batch.created_at), 'dd/MM/yyyy HH:mm')} · {batch.file_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={handleRefreshFrequencyHistory}
+                disabled={frequencyHistoryLoading}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-600 dark:text-gray-200"
+              >
+                <span className="material-symbols-outlined text-lg">refresh</span>
+                Atualizar histórico
+              </button>
+            </div>
+            {frequencyHistoryLoading && <p role="status" className="mt-2 text-xs font-semibold text-gray-500">Carregando histórico compartilhado...</p>}
+
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700">
+              <label className={`inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white ${frequencySaving ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-red-700'}`}>
                 <span className="material-symbols-outlined text-lg">upload_file</span>
                 Importar boletim da turma
-                <input type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={e => e.target.files?.[0] && handleFrequencyBulletinImport(e.target.files[0])} />
+                <input type="file" accept=".csv,.xlsx,.xls" disabled={frequencySaving} className="hidden" onChange={e => e.target.files?.[0] && handleFrequencyBulletinImport(e.target.files[0])} />
               </label>
+              {frequencyUploadFileName && !selectedFrequencyImportId && frequencyBulletinRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSaveFrequencyBulletin}
+                  disabled={frequencySaving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-lg">save</span>
+                  {frequencySaving ? 'Salvando...' : 'Salvar no histórico compartilhado'}
+                </button>
+              )}
               <button type="button" onClick={downloadFrequencyTemplate} className="inline-flex items-center gap-2 rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-600 dark:text-gray-200">
                 <span className="material-symbols-outlined text-lg">download</span>
                 Baixar modelo
               </button>
               {frequencyBulletinRows.length > 0 && (
-                <button type="button" onClick={() => setFrequencyBulletinRows([])} className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-600 dark:text-gray-300">
+                <button type="button" onClick={() => { setFrequencyBulletinRows([]); setSelectedFrequencyImportId(''); setFrequencyUploadFileName(''); setFrequencyImportMessage(''); }} className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-600 dark:text-gray-300">
                   Usar dados do sistema
                 </button>
               )}
             </div>
+            {frequencyImportMessage && <p role="status" className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{frequencyImportMessage}</p>}
             {frequencyImportError && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{frequencyImportError}</p>}
           </div>
 
