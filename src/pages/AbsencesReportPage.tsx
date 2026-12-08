@@ -803,6 +803,49 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       .sort((a, b) => (a.frequency ?? Infinity) - (b.frequency ?? Infinity));
   }, [allStudents, frequencyGrade, frequencySearch, frequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
 
+  const allFrequencyRows = useMemo(() => {
+    const importedByStudentId = new Map<string, FrequencyBulletinRow>();
+    const unmatchedImports: FrequencyBulletinRow[] = [];
+
+    for (const row of frequencyBulletinRows) {
+      const matchedStudent = allStudents.find(student =>
+        (row.enrollmentId && normalizeText(row.enrollmentId) === normalizeText(student.enrollment_id)) ||
+        normalizeText(row.studentName) === normalizeText(student.full_name)
+      );
+      const rowGrade = row.grade || matchedStudent?.grade || '';
+      if (matchedStudent) importedByStudentId.set(matchedStudent.id, row);
+      else unmatchedImports.push({ ...row, grade: rowGrade });
+    }
+
+    const systemRows = allStudents.map(student => {
+      const bulletin = importedByStudentId.get(student.id);
+      const studentAbsences = new Set(absences.filter(record =>
+        record.student_id === student.id &&
+        record.type === 'FALTA_JUSTIFICADA' &&
+        record.date >= frequencyStartDate &&
+        record.date <= frequencyEndDate
+      ).map(record => record.date)).size;
+      const frequency = bulletin
+        ? bulletin.frequency
+        : frequencySchoolDays && frequencySchoolDays > 0
+          ? Math.max(0, ((frequencySchoolDays - studentAbsences) / frequencySchoolDays) * 100)
+          : null;
+
+      return {
+        studentId: student.id,
+        enrollmentId: student.enrollment_id,
+        studentName: student.full_name,
+        grade: student.grade,
+        schoolDays: bulletin?.schoolDays || frequencySchoolDays || 0,
+        absences: bulletin?.absences ?? studentAbsences,
+        frequency,
+        source: bulletin?.source || 'SISTEMA',
+      } as FrequencyBulletinRow;
+    });
+
+    return [...systemRows, ...unmatchedImports];
+  }, [allStudents, frequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
+
   const frequencyRiskRows = useMemo(() => frequencyRows
     .filter(row => row.absences >= MAX_ALLOWED_ABSENCES)
     .map(row => ({
@@ -812,8 +855,10 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     })), [frequencyRows]);
 
   const frequencyBelowThresholdRows = useMemo(() =>
-    frequencyRows.filter(row => row.frequency !== null && row.frequency < frequencyThreshold),
-  [frequencyRows, frequencyThreshold]);
+    allFrequencyRows
+      .filter(row => row.frequency !== null && row.frequency < frequencyThreshold)
+      .sort((a, b) => a.studentName.localeCompare(b.studentName, 'pt-BR', { sensitivity: 'base' })),
+  [allFrequencyRows, frequencyThreshold]);
 
   const latestRecoveryComponents = useMemo(() => {
     const latestByStudentSubject = new Map<string, FrequencyRecoveryComponent>();
@@ -3010,7 +3055,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
                 <p className="text-[10px] font-black uppercase tracking-[0.18em] text-red-700 dark:text-red-300">Situação solicitada</p>
                 <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Alunos abaixo de {frequencyThreshold}% de frequência</h4>
                 <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
-                  {frequencyGrade === 'ALL' ? 'Todas as turmas' : frequencyGrade} · os resultados permanecem no painel até serem atualizados por um novo boletim.
+                  Todas as turmas · ordem alfabética · os resultados permanecem no painel até serem atualizados por um novo boletim.
                 </p>
               </div>
               <span className="rounded-xl border border-red-200 bg-white px-3 py-2 text-center dark:border-red-800 dark:bg-zinc-900">
