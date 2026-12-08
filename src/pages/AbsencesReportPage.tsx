@@ -825,6 +825,36 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       || a.nomeAluno.localeCompare(b.nomeAluno, 'pt-BR')
     ), [reportAvailableComponents, recoverySelectedStudentKeys, recoverySelectedSubjects, recoveryExamDates]);
 
+  const recoveryReportStudents = useMemo(() => {
+    const students = new Map<string, {
+      studentId: string | null;
+      enrollmentId: string;
+      nomeAluno: string;
+      grade: string;
+      subjects: Array<{ name: string; examDate: string }>;
+    }>();
+
+    recoveryReportRows.forEach(row => {
+      const key = getRecoveryStudentKey(row);
+      const student = students.get(key) || {
+        studentId: row.studentId,
+        enrollmentId: row.matricula,
+        nomeAluno: row.nomeAluno,
+        grade: row.grade,
+        subjects: [],
+      };
+      student.subjects.push({ name: row.componente, examDate: row.examDate });
+      students.set(key, student);
+    });
+
+    return [...students.values()]
+      .map(student => ({
+        ...student,
+        subjects: student.subjects.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+      }))
+      .sort((a, b) => a.nomeAluno.localeCompare(b.nomeAluno, 'pt-BR'));
+  }, [recoveryReportRows]);
+
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
   const allGrades = useMemo(() => {
     const set = new Set([...allStudents.map(s => s.grade), ...guestStudents.map(s => s.grade)].filter(Boolean));
@@ -3101,46 +3131,52 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
 
           {recoveryReportReady && recoveryReportRows.length > 0 && (
             <section className="report-printable mx-auto w-full max-w-4xl rounded-2xl border border-gray-200 bg-white p-8 text-gray-900 shadow-sm dark:border-zinc-700 dark:bg-white print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
-              <header className="mb-6 border-b-2 border-gray-800 pb-4 text-center">
-                <p className="text-xs font-bold uppercase tracking-widest">CETI Nova Itarana</p>
-                <h2 className="mt-2 text-xl font-black uppercase">Relação de alunos para prova de recuperação</h2>
-                <p className="mt-2 text-xs text-gray-600">
-                  Emitido em {format(new Date(), 'dd/MM/yyyy')} · {new Set(recoveryReportRows.map(getRecoveryStudentKey)).size} aluno(s)
+              <header className="mb-6 border-b-2 border-gray-800 pb-4">
+                <div className="flex items-center gap-4">
+                  <img src="/ceti-logo.png" alt="Logotipo do Colégio Estadual de Tempo Integral de Nova Itarana" className="h-16 w-16 shrink-0 object-contain" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold uppercase tracking-widest text-gray-600">Secretaria da Educação • Bahia</p>
+                    <h2 className="mt-1 text-base font-black uppercase leading-tight">Colégio Estadual de Tempo Integral de Nova Itarana</h2>
+                    <p className="mt-1 text-sm font-bold uppercase">Relação de alunos para prova de recuperação</p>
+                  </div>
+                </div>
+                <p className="mt-3 text-right text-xs text-gray-600">
+                  Emitido em {format(new Date(), 'dd/MM/yyyy')} · {recoveryReportStudents.length} aluno(s)
                 </p>
               </header>
 
-              {recoverySelectedSubjects.map(subject => {
-                const subjectRows = recoveryReportRows.filter(row => row.componente === subject);
-                if (subjectRows.length === 0) return null;
-                return (
-                  <section key={subject} className="mb-6 break-inside-avoid">
-                    <div className="mb-2 flex flex-wrap items-end justify-between gap-2 border-b border-gray-300 pb-2">
-                      <h3 className="text-base font-black">{subject}</h3>
-                      <p className="text-sm font-bold">Data da prova: {format(parseISO(recoveryExamDates[subject]), 'dd/MM/yyyy')}</p>
-                    </div>
-                    <table className="w-full border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-gray-100">
-                          <th className="border border-gray-300 px-3 py-2 text-left">Nº</th>
-                          <th className="border border-gray-300 px-3 py-2 text-left">Aluno</th>
-                          <th className="border border-gray-300 px-3 py-2 text-left">Matrícula</th>
-                          <th className="border border-gray-300 px-3 py-2 text-left">Turma</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {subjectRows.map((row, index) => (
-                          <tr key={`${row.studentId || row.enrollmentId}-${subject}`}>
-                            <td className="border border-gray-300 px-3 py-2">{index + 1}</td>
-                            <td className="border border-gray-300 px-3 py-2 font-semibold">{row.nomeAluno}</td>
-                            <td className="border border-gray-300 px-3 py-2">{row.matricula || '—'}</td>
-                            <td className="border border-gray-300 px-3 py-2">{row.grade || '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </section>
-                );
-              })}
+              <table className="w-full border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-100">
+                    <th className="w-[42%] border border-gray-300 px-3 py-2 text-left">Aluno</th>
+                    <th className="border border-gray-300 px-3 py-2 text-left">Matéria(s) e data(s) da prova</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recoveryReportStudents.map(student => (
+                    <tr key={student.studentId || student.enrollmentId || student.nomeAluno} className="break-inside-avoid">
+                      <td className="border border-gray-300 px-3 py-2 align-top">
+                        <p className="font-bold uppercase">{student.nomeAluno}</p>
+                        <p className="mt-0.5 text-xs text-gray-600">
+                          {student.grade || 'Sem turma'}{student.enrollmentId ? ` · Matrícula ${student.enrollmentId}` : ''}
+                        </p>
+                      </td>
+                      <td className="border border-gray-300 px-3 py-2 align-top">
+                        <ul className="space-y-1">
+                          {student.subjects.map(subject => (
+                            <li key={`${subject.name}-${subject.examDate}`} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                              <span className="font-semibold">{subject.name}</span>
+                              <span className="shrink-0 text-xs text-gray-700">
+                                Prova: {format(parseISO(subject.examDate), 'dd/MM/yyyy')}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
 
               <footer className="mt-12 grid grid-cols-2 gap-10 text-center text-xs">
                 <div className="border-t border-gray-500 pt-2">Professor(a)</div>
