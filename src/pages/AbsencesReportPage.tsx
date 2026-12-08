@@ -339,6 +339,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
   const [frequencyGrade, setFrequencyGrade] = useState<'ALL' | string>('ALL');
   const [frequencySearch, setFrequencySearch] = useState('');
   const [frequencyBulletinRows, setFrequencyBulletinRows] = useState<FrequencyBulletinRow[]>([]);
+  const [allSavedFrequencyBulletinRows, setAllSavedFrequencyBulletinRows] = useState<FrequencyBulletinRow[]>([]);
   const [frequencyImportError, setFrequencyImportError] = useState('');
   const [frequencyImportBatches, setFrequencyImportBatches] = useState<FrequencyImportBatch[]>([]);
   const [selectedFrequencyImportId, setSelectedFrequencyImportId] = useState('');
@@ -428,6 +429,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       const latest = batches[0];
       if (!latest) {
         setFrequencyBulletinRows([]);
+        setAllSavedFrequencyBulletinRows([]);
         setFrequencyRecoveryComponents([]);
         setFrequencyHistoryLoading(false);
         return;
@@ -465,7 +467,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
           });
         });
 
-        setFrequencyBulletinRows([...latestByStudent.values()].map(record => ({
+        const latestRows = [...latestByStudent.values()].map(record => ({
           studentId: record.student_id,
           enrollmentId: record.enrollment_id,
           studentName: record.student_name,
@@ -474,7 +476,9 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
           absences: record.absence_count,
           frequency: Number(record.frequency),
           source: 'BOLETIM',
-        })));
+        }));
+        setFrequencyBulletinRows(latestRows);
+        setAllSavedFrequencyBulletinRows(latestRows);
       }
 
       const { data: componentRecords, error: componentError } = await supabase
@@ -807,7 +811,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     const importedByStudentId = new Map<string, FrequencyBulletinRow>();
     const unmatchedImports: FrequencyBulletinRow[] = [];
 
-    for (const row of frequencyBulletinRows) {
+    for (const row of allSavedFrequencyBulletinRows) {
       const matchedStudent = allStudents.find(student =>
         (row.enrollmentId && normalizeText(row.enrollmentId) === normalizeText(student.enrollment_id)) ||
         normalizeText(row.studentName) === normalizeText(student.full_name)
@@ -844,7 +848,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     });
 
     return [...systemRows, ...unmatchedImports];
-  }, [allStudents, frequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
+  }, [allStudents, allSavedFrequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
 
   const frequencyRiskRows = useMemo(() => frequencyRows
     .filter(row => row.absences >= MAX_ALLOWED_ABSENCES)
@@ -1237,6 +1241,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
         ? 'Boletim, frequência e notas por matéria salvos. Os dados já estão disponíveis para o relatório de recuperação.'
         : 'Boletim salvo no histórico compartilhado; a equipe autorizada já pode consultá-lo.'
     );
+    await handleRefreshFrequencyHistory();
     setFrequencySaving(false);
   };
 
@@ -1247,6 +1252,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     if (!importId) {
       setFrequencyUploadFileName('');
       setFrequencyGrade('ALL');
+      setFrequencyBulletinRows([]);
       await handleRefreshFrequencyHistory();
       return;
     }
@@ -1303,6 +1309,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
 
       if (batches.length === 0) {
         setFrequencyBulletinRows([]);
+        setAllSavedFrequencyBulletinRows([]);
         setFrequencyRecoveryComponents([]);
       } else {
         const { data: records, error: recordsError } = await supabase
@@ -1330,7 +1337,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
               if (!latestByStudent.has(key)) latestByStudent.set(key, record);
             });
           });
-          setFrequencyBulletinRows([...latestByStudent.values()].map(record => ({
+          const latestRows = [...latestByStudent.values()].map(record => ({
             studentId: record.student_id,
             enrollmentId: record.enrollment_id,
             studentName: record.student_name,
@@ -1339,7 +1346,8 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
             absences: record.absence_count,
             frequency: Number(record.frequency),
             source: 'BOLETIM',
-          })));
+          }));
+          setAllSavedFrequencyBulletinRows(latestRows);
         }
 
         const { data: componentRecords, error: componentError } = await supabase
@@ -3055,7 +3063,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
                 <p className="text-[10px] font-black uppercase tracking-[0.18em] text-red-700 dark:text-red-300">Situação solicitada</p>
                 <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Alunos abaixo de {frequencyThreshold}% de frequência</h4>
                 <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
-                  Todas as turmas · ordem alfabética · os resultados permanecem no painel até serem atualizados por um novo boletim.
+                  Todas as turmas · ordem alfabética · mostra o último boletim salvo de cada aluno, sem depender do boletim selecionado no histórico.
                 </p>
               </div>
               <span className="rounded-xl border border-red-200 bg-white px-3 py-2 text-center dark:border-red-800 dark:bg-zinc-900">
