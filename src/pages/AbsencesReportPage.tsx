@@ -9,6 +9,7 @@ import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTo
 import { exportElementToPDF } from '../utils/exportUtils';
 import { buildAiSuggestion, getAiAbsenceRecommendation } from '../lib/aiAbsenceAssist';
 import { extractSigeducPdf } from '../utils/sigeducPdf';
+import type { SigeducComponentRow } from '../utils/sigeducPdf';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface AbsenceRecord {
@@ -110,12 +111,38 @@ interface FrequencyStoredRecord {
   frequency: number | string;
 }
 
+interface FrequencyRecoveryComponent extends SigeducComponentRow {
+  studentId: string | null;
+  grade: string;
+  importId: string;
+  createdAt: string;
+}
+
+interface FrequencyStoredComponent {
+  import_id: string;
+  student_id: string | null;
+  enrollment_id: string;
+  student_name: string;
+  grade: string;
+  component_name: string;
+  unit1: number | null;
+  unit2: number | null;
+  unit3: number | null;
+  final_recovery: number | null;
+  final_average: number | null;
+  absence_count: number | null;
+  component_status: string;
+  created_at: string;
+}
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Amber for Faltas, Teal for Abonos
 const COLORS = ['#f59e0b', '#14b8a6']; 
 const MAX_ALLOWED_ABSENCES = 450;
 const normalizeText = (value: string | null | undefined) =>
   (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const getRecoveryStudentKey = (row: Pick<FrequencyRecoveryComponent, 'studentId' | 'enrollmentId' | 'nomeAluno' | 'grade'>) =>
+  normalizeText(row.enrollmentId) || row.studentId || normalizeText(`${row.nomeAluno}-${row.grade}`);
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 interface AbsencesReportPageProps {
@@ -320,6 +347,12 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
   const [frequencyImportMessage, setFrequencyImportMessage] = useState('');
   const [frequencyImportProcessing, setFrequencyImportProcessing] = useState(false);
   const [frequencyImportProgress, setFrequencyImportProgress] = useState({ current: 0, total: 0 });
+  const [frequencyPendingComponents, setFrequencyPendingComponents] = useState<FrequencyRecoveryComponent[]>([]);
+  const [frequencyRecoveryComponents, setFrequencyRecoveryComponents] = useState<FrequencyRecoveryComponent[]>([]);
+  const [recoverySelectedStudentKeys, setRecoverySelectedStudentKeys] = useState<string[]>([]);
+  const [recoverySelectedSubjects, setRecoverySelectedSubjects] = useState<string[]>([]);
+  const [recoveryExamDates, setRecoveryExamDates] = useState<Record<string, string>>({});
+  const [recoveryReportReady, setRecoveryReportReady] = useState(false);
 
   // ── Diário State ────────────────────────────────────────────────────────────
   const [diarioDate, setDiarioDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -393,6 +426,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       setFrequencyImportBatches(batches);
       const latest = batches[0];
       if (!latest) {
+        setFrequencyRecoveryComponents([]);
         setFrequencyHistoryLoading(false);
         return;
       }
@@ -420,6 +454,34 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
           absences: record.absence_count,
           frequency: Number(record.frequency),
           source: 'BOLETIM',
+        })));
+      }
+
+      const { data: componentRecords, error: componentError } = await supabase
+        .from('student_frequency_components')
+        .select('import_id, student_id, enrollment_id, student_name, grade, component_name, unit1, unit2, unit3, final_recovery, final_average, absence_count, component_status, created_at')
+        .in('import_id', batches.map(batch => batch.id))
+        .order('created_at', { ascending: false });
+
+      if (!active) return;
+      if (componentError) {
+        setFrequencyImportError(`Não foi possível carregar as notas por matéria. Aplique a migração supabase_frequency_recovery_migration.sql no Supabase. Detalhe: ${componentError.message}`);
+      } else {
+        setFrequencyRecoveryComponents(((componentRecords || []) as FrequencyStoredComponent[]).map(record => ({
+          studentId: record.student_id,
+          enrollmentId: record.enrollment_id,
+          nomeAluno: record.student_name,
+          grade: record.grade,
+          componente: record.component_name,
+          unidade1: record.unit1,
+          unidade2: record.unit2,
+          unidade3: record.unit3,
+          recuperacaoFinal: record.final_recovery,
+          mediaFinal: record.final_average,
+          faltas: record.absence_count,
+          situacaoComponente: record.component_status,
+          importId: record.import_id,
+          createdAt: record.created_at,
         })));
       }
       setFrequencyHistoryLoading(false);
@@ -708,6 +770,61 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       excessAbsences: Math.max(0, row.absences - MAX_ALLOWED_ABSENCES),
     })), [frequencyRows]);
 
+  const latestRecoveryComponents = useMemo(() => {
+    const latestByStudentSubject = new Map<string, FrequencyRecoveryComponent>();
+    [...frequencyRecoveryComponents]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .forEach(row => {
+        const studentKey = getRecoveryStudentKey(row);
+        const key = `${studentKey}:${normalizeText(row.componente)}`;
+        if (!latestByStudentSubject.has(key)) latestByStudentSubject.set(key, row);
+      });
+    return [...latestByStudentSubject.values()];
+  }, [frequencyRecoveryComponents]);
+
+  const reportAvailableComponents = useMemo(() => {
+    const search = normalizeText(frequencySearch);
+    return latestRecoveryComponents.filter(row =>
+      (frequencyGrade === 'ALL' || row.grade === frequencyGrade)
+      && (!search || normalizeText(row.nomeAluno).includes(search) || normalizeText(row.matricula).includes(search))
+    );
+  }, [latestRecoveryComponents, frequencyGrade, frequencySearch]);
+
+  const recoverySubjects = useMemo(() =>
+    [...new Set(reportAvailableComponents.map(row => row.componente).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'pt-BR')),
+  [reportAvailableComponents]);
+
+  const recoveryStudents = useMemo(() => {
+    const students = new Map<string, { key: string; name: string; enrollmentId: string; grade: string }>();
+    reportAvailableComponents.forEach(row => {
+      const key = getRecoveryStudentKey(row);
+      if (!students.has(key)) {
+        students.set(key, {
+          key,
+          name: row.nomeAluno,
+          enrollmentId: row.enrollmentId,
+          grade: row.grade,
+        });
+      }
+    });
+    return [...students.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [reportAvailableComponents]);
+
+  const recoveryReportRows = useMemo(() => reportAvailableComponents
+    .filter(row => {
+      const studentKey = getRecoveryStudentKey(row);
+      return recoverySelectedStudentKeys.includes(studentKey)
+        && recoverySelectedSubjects.includes(row.componente)
+        && Boolean(recoveryExamDates[row.componente]);
+    })
+    .map(row => ({ ...row, examDate: recoveryExamDates[row.componente] }))
+    .sort((a, b) =>
+      a.componente.localeCompare(b.componente, 'pt-BR')
+      || a.examDate.localeCompare(b.examDate)
+      || a.nomeAluno.localeCompare(b.nomeAluno, 'pt-BR')
+    ), [reportAvailableComponents, recoverySelectedStudentKeys, recoverySelectedSubjects, recoveryExamDates]);
+
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
   const allGrades = useMemo(() => {
     const set = new Set([...allStudents.map(s => s.grade), ...guestStudents.map(s => s.grade)].filter(Boolean));
@@ -755,6 +872,8 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
   const handleFrequencyBulletinImport = async (file: File) => {
     setFrequencyImportError('');
     setFrequencyImportMessage('');
+    setFrequencyPendingComponents([]);
+    setRecoveryReportReady(false);
     const extension = file.type === 'application/pdf' ? 'pdf' : file.name.split('.').pop()?.toLowerCase();
     const isPdf = extension === 'pdf';
     setFrequencyImportProcessing(isPdf);
@@ -823,6 +942,21 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
           setFrequencyImportError('Nenhum boletim SIGEduc foi reconhecido neste PDF. Verifique se o arquivo contém texto selecionável e está no formato de boletim esperado.');
           return;
         }
+
+        const extractedComponents = extracted.flatMap(({ student, components }) => {
+          const matchedStudent = allStudents.find(item =>
+            (student.matricula && normalizeText(student.matricula) === normalizeText(item.enrollment_id)) ||
+            (student.nome && normalizeText(student.nome) === normalizeText(item.full_name))
+          );
+          return components.map(component => ({
+            ...component,
+            studentId: matchedStudent?.id || null,
+            grade: student.turma || matchedStudent?.grade || '',
+            importId: '',
+            createdAt: '',
+          }));
+        });
+        setFrequencyPendingComponents(extractedComponents);
 
         processRows(extracted.map(({ student }) => ({
           'Matrícula': student.matricula,
@@ -935,10 +1069,54 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       return;
     }
 
+    const componentsToSave = frequencyPendingComponents.map(component => ({
+      import_id: batchId,
+      student_id: component.studentId,
+      enrollment_id: component.matricula,
+      student_name: component.nomeAluno,
+      grade: component.grade || batchGrade || '',
+      component_name: component.componente,
+      unit1: component.unidade1,
+      unit2: component.unidade2,
+      unit3: component.unidade3,
+      final_recovery: component.recuperacaoFinal,
+      final_average: component.mediaFinal,
+      absence_count: component.faltas,
+      component_status: component.situacaoComponente,
+      created_at: batch.created_at,
+    }));
+
+    if (componentsToSave.length > 0) {
+      const { error: componentsError } = await supabase
+        .from('student_frequency_components')
+        .insert(componentsToSave);
+      if (componentsError) {
+        const { error: rollbackError } = await supabase.from('student_frequency_imports').delete().eq('id', batchId);
+        const rollbackMessage = rollbackError ? ` A limpeza do lote também falhou: ${rollbackError.message}` : '';
+        setFrequencyImportError(`Não foi possível salvar as notas por matéria. Aplique a migração supabase_frequency_recovery_migration.sql no Supabase. Detalhe: ${componentsError.message}.${rollbackMessage}`);
+        setFrequencySaving(false);
+        return;
+      }
+    }
+
     setFrequencyImportBatches(previous => [batch, ...previous]);
     setSelectedFrequencyImportId(batchId);
     setFrequencyBulletinRows(rows => rows.map(row => ({ ...row, grade: row.grade || batchGrade || '', source: 'BOLETIM' })));
-    setFrequencyImportMessage('Boletim salvo no histórico compartilhado; a equipe autorizada já pode consultá-lo.');
+    setFrequencyRecoveryComponents(previous => [
+      ...frequencyPendingComponents.map(component => ({
+        ...component,
+        grade: component.grade || batchGrade || '',
+        importId: batchId,
+        createdAt: batch.created_at,
+      })),
+      ...previous,
+    ]);
+    setFrequencyPendingComponents([]);
+    setFrequencyImportMessage(
+      frequencyPendingComponents.length > 0
+        ? 'Boletim, frequência e notas por matéria salvos. Os dados já estão disponíveis para o relatório de recuperação.'
+        : 'Boletim salvo no histórico compartilhado; a equipe autorizada já pode consultá-lo.'
+    );
     setFrequencySaving(false);
   };
 
@@ -2779,6 +2957,197 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
               </div>
             )}
           </section>
+
+          <section className="rounded-2xl border border-indigo-200 bg-white shadow-sm dark:border-indigo-900/50 dark:bg-zinc-800 print:hidden">
+            <div className="border-b border-indigo-100 bg-indigo-50 px-5 py-4 dark:border-indigo-900/50 dark:bg-indigo-950/30">
+              <p className="text-[10px] font-black uppercase tracking-[0.18em] text-indigo-700 dark:text-indigo-300">Relatório de recuperação</p>
+              <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Selecionar alunos, matérias e datas das provas</h4>
+              <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                Os dados das matérias são carregados dos boletins salvos. Importe e salve os boletins para atualizar a lista.
+              </p>
+            </div>
+
+            {recoveryStudents.length === 0 ? (
+              <p className="px-5 py-6 text-sm font-semibold text-gray-500 dark:text-gray-400">
+                {frequencyHistoryLoading
+                  ? 'Carregando matérias dos boletins salvos...'
+                  : 'Nenhuma matéria salva encontrada. Importe um PDF SIGEduc e salve o boletim para começar.'}
+              </p>
+            ) : (
+              <div className="grid gap-5 p-5 xl:grid-cols-2">
+                <div>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h5 className="text-sm font-extrabold text-gray-800 dark:text-gray-100">1. Escolha os alunos</h5>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRecoverySelectedStudentKeys(recoveryStudents.map(student => student.key))}
+                        className="text-xs font-bold text-indigo-700 hover:underline dark:text-indigo-300"
+                      >
+                        Selecionar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRecoverySelectedStudentKeys([])}
+                        className="text-xs font-bold text-gray-500 hover:underline dark:text-gray-400"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-gray-200 p-2 dark:border-zinc-700">
+                    {recoveryStudents.map(student => {
+                      const selected = recoverySelectedStudentKeys.includes(student.key);
+                      return (
+                        <label key={student.key} className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 ${selected ? 'bg-indigo-50 dark:bg-indigo-950/40' : 'hover:bg-gray-50 dark:hover:bg-zinc-700/50'}`}>
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={event => setRecoverySelectedStudentKeys(previous =>
+                              event.target.checked
+                                ? [...previous, student.key]
+                                : previous.filter(key => key !== student.key)
+                            )}
+                            className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-bold text-gray-800 dark:text-gray-100">{student.name}</span>
+                            <span className="block truncate text-[10px] text-gray-500 dark:text-gray-400">
+                              {student.grade || 'Sem turma'} · {student.enrollmentId || 'Sem matrícula'}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-right text-[10px] font-semibold text-gray-500">
+                    {recoverySelectedStudentKeys.filter(key => recoveryStudents.some(student => student.key === key)).length} selecionado(s)
+                  </p>
+                </div>
+
+                <div>
+                  <h5 className="mb-2 text-sm font-extrabold text-gray-800 dark:text-gray-100">2. Escolha as matérias e a data de cada prova</h5>
+                  {recoverySubjects.length === 0 ? (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+                      Não há matérias nos boletins para os filtros atuais.
+                    </p>
+                  ) : (
+                    <div className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-gray-200 p-3 dark:border-zinc-700">
+                      {recoverySubjects.map(subject => {
+                        const selected = recoverySelectedSubjects.includes(subject);
+                        return (
+                          <div key={subject} className={`rounded-xl border p-3 ${selected ? 'border-indigo-200 bg-indigo-50/70 dark:border-indigo-800 dark:bg-indigo-950/30' : 'border-gray-100 dark:border-zinc-700'}`}>
+                            <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-gray-800 dark:text-gray-100">
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                onChange={event => setRecoverySelectedSubjects(previous =>
+                                  event.target.checked
+                                    ? [...previous, subject]
+                                    : previous.filter(item => item !== subject)
+                                )}
+                                className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                              />
+                              {subject}
+                            </label>
+                            {selected && (
+                              <label className="mt-2 flex items-center gap-2 pl-6 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                                Data da prova
+                                <input
+                                  type="date"
+                                  value={recoveryExamDates[subject] || ''}
+                                  onChange={event => setRecoveryExamDates(previous => ({ ...previous, [subject]: event.target.value }))}
+                                  className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-zinc-600 dark:bg-zinc-900 dark:text-gray-100"
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-gray-100 px-5 py-4 dark:border-zinc-700">
+              {recoveryReportReady && (
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  disabled={recoveryReportRows.length === 0}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-lg">print</span>
+                  Imprimir / salvar PDF
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setRecoveryReportReady(true)}
+                disabled={
+                  recoverySelectedStudentKeys.length === 0
+                  || recoverySelectedSubjects.length === 0
+                  || !recoverySelectedSubjects.every(subject => Boolean(recoveryExamDates[subject]))
+                  || recoveryReportRows.length === 0
+                }
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-lg">description</span>
+                Gerar prévia do relatório
+              </button>
+            </div>
+          </section>
+
+          {recoveryReportReady && recoveryReportRows.length > 0 && (
+            <section className="report-printable mx-auto w-full max-w-4xl rounded-2xl border border-gray-200 bg-white p-8 text-gray-900 shadow-sm dark:border-zinc-700 dark:bg-white print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
+              <header className="mb-6 border-b-2 border-gray-800 pb-4 text-center">
+                <p className="text-xs font-bold uppercase tracking-widest">CETI Nova Itarana</p>
+                <h2 className="mt-2 text-xl font-black uppercase">Relação de alunos para prova de recuperação</h2>
+                <p className="mt-2 text-xs text-gray-600">
+                  Emitido em {format(new Date(), 'dd/MM/yyyy')} · {new Set(recoveryReportRows.map(getRecoveryStudentKey)).size} aluno(s)
+                </p>
+              </header>
+
+              {recoverySelectedSubjects.map(subject => {
+                const subjectRows = recoveryReportRows.filter(row => row.componente === subject);
+                if (subjectRows.length === 0) return null;
+                return (
+                  <section key={subject} className="mb-6 break-inside-avoid">
+                    <div className="mb-2 flex flex-wrap items-end justify-between gap-2 border-b border-gray-300 pb-2">
+                      <h3 className="text-base font-black">{subject}</h3>
+                      <p className="text-sm font-bold">Data da prova: {format(parseISO(recoveryExamDates[subject]), 'dd/MM/yyyy')}</p>
+                    </div>
+                    <table className="w-full border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-gray-100">
+                          <th className="border border-gray-300 px-3 py-2 text-left">Nº</th>
+                          <th className="border border-gray-300 px-3 py-2 text-left">Aluno</th>
+                          <th className="border border-gray-300 px-3 py-2 text-left">Matrícula</th>
+                          <th className="border border-gray-300 px-3 py-2 text-left">Turma</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {subjectRows.map((row, index) => (
+                          <tr key={`${row.studentId || row.enrollmentId}-${subject}`}>
+                            <td className="border border-gray-300 px-3 py-2">{index + 1}</td>
+                            <td className="border border-gray-300 px-3 py-2 font-semibold">{row.nomeAluno}</td>
+                            <td className="border border-gray-300 px-3 py-2">{row.matricula || '—'}</td>
+                            <td className="border border-gray-300 px-3 py-2">{row.grade || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                );
+              })}
+
+              <footer className="mt-12 grid grid-cols-2 gap-10 text-center text-xs">
+                <div className="border-t border-gray-500 pt-2">Professor(a)</div>
+                <div className="border-t border-gray-500 pt-2">Coordenação</div>
+              </footer>
+            </section>
+          )}
 
           <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-zinc-700 dark:bg-zinc-800">
             <table className="w-full text-left text-sm">
