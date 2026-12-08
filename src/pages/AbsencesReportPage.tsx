@@ -2687,51 +2687,100 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
             {frequencyImportError && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{frequencyImportError}</p>}
           </div>
 
-          <section className="overflow-hidden rounded-2xl border border-red-200 bg-white shadow-sm dark:border-red-900/50 dark:bg-zinc-800">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-red-100 bg-red-50 px-5 py-4 dark:border-red-900/50 dark:bg-red-950/20">
+          <section className="overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-sm dark:border-rose-900/50 dark:bg-zinc-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-100 bg-gradient-to-r from-rose-50 via-red-50 to-orange-50 px-5 py-5 dark:border-rose-900/50 dark:from-rose-950/40 dark:via-red-950/30 dark:to-orange-950/20">
               <div>
-                <h4 className="text-lg font-extrabold text-red-800 dark:text-red-300">Risco matemático de reprovação por frequência</h4>
-                <p className="mt-1 text-xs text-red-700 dark:text-red-400">
+                <p className="text-[10px] font-black uppercase tracking-[0.18em] text-rose-700 dark:text-rose-300">Acompanhamento preventivo</p>
+                <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Alunos em risco por frequência</h4>
+                <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
                   Estimativa: (dias letivos − faltas) ÷ dias letivos × 100. Abaixo de {frequencyThreshold}% no período selecionado; confirme os dados no boletim oficial.
                 </p>
               </div>
-              <span className="rounded-full bg-red-100 px-3 py-1 text-sm font-black text-red-800 dark:bg-red-900/60 dark:text-red-200">
-                {frequencyRiskRows.length} aluno(s)
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded-xl border border-rose-200 bg-white/80 px-3 py-2 text-center dark:border-rose-800 dark:bg-zinc-900/70">
+                  <span className="block text-2xl font-black text-rose-700 dark:text-rose-300">{frequencyRiskRows.length}</span>
+                  <span className="block text-[9px] font-black uppercase tracking-wide text-rose-700 dark:text-rose-300">Em risco</span>
+                </span>
+                <span className="rounded-xl border border-red-200 bg-red-100/80 px-3 py-2 text-center dark:border-red-900 dark:bg-red-950/50">
+                  <span className="block text-2xl font-black text-red-800 dark:text-red-300">
+                    {frequencyRiskRows.filter(row => row.calculatedFrequency < frequencyThreshold - 10).length}
+                  </span>
+                  <span className="block text-[9px] font-black uppercase tracking-wide text-red-800 dark:text-red-300">Crítico</span>
+                </span>
+              </div>
             </div>
             {frequencyRiskRows.length === 0 ? (
-              <p className="px-5 py-6 text-sm font-semibold text-gray-500 dark:text-gray-400">
-                Nenhum aluno abaixo do limite com os dados e filtros atuais.
-              </p>
+              <div className="flex items-center gap-3 px-5 py-7">
+                <span className="material-symbols-outlined flex h-11 w-11 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">task_alt</span>
+                <div>
+                  <p className="font-bold text-emerald-800 dark:text-emerald-300">Nenhum aluno abaixo do limite</p>
+                  <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Não há alunos em risco com os dados e filtros selecionados.</p>
+                </div>
+              </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[720px] text-left text-sm">
-                  <thead className="bg-gray-50 text-xs uppercase text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
-                    <tr>
-                      <th className="px-5 py-3">Aluno</th>
-                      <th className="px-4 py-3">Turma</th>
-                      <th className="px-4 py-3 text-center">Frequência</th>
-                      <th className="px-4 py-3 text-center">Faltas atuais</th>
-                      <th className="px-4 py-3 text-center">Máximo permitido</th>
-                      <th className="px-4 py-3 text-center">Acima do limite</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-zinc-700">
-                    {frequencyRiskRows.map(row => (
-                      <tr key={row.studentId || `${row.enrollmentId}-${row.studentName}`}>
-                        <td className="px-5 py-3">
-                          <div className="font-bold text-gray-800 dark:text-gray-100">{row.studentName}</div>
-                          <div className="mt-0.5 text-xs text-gray-500">{row.enrollmentId || 'Sem matrícula'}</div>
-                        </td>
-                        <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{row.grade || 'Sem turma'}</td>
-                        <td className="px-4 py-3 text-center font-black text-red-700 dark:text-red-300">{row.calculatedFrequency.toFixed(1)}%</td>
-                        <td className="px-4 py-3 text-center font-bold text-gray-700 dark:text-gray-300">{row.absences}</td>
-                        <td className="px-4 py-3 text-center text-gray-700 dark:text-gray-300">{row.maximumAbsences ?? '—'}</td>
-                        <td className="px-4 py-3 text-center font-black text-red-700 dark:text-red-300">{row.excessAbsences ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
+                {frequencyRiskRows.map(row => {
+                  const criticalRisk = row.calculatedFrequency < frequencyThreshold - 10;
+                  const cardColors = criticalRisk
+                    ? 'border-red-300 bg-gradient-to-br from-red-50 to-rose-100 dark:border-red-900 dark:from-red-950/50 dark:to-rose-950/30'
+                    : 'border-amber-300 bg-gradient-to-br from-amber-50 to-orange-50 dark:border-amber-900 dark:from-amber-950/40 dark:to-orange-950/20';
+                  const badgeColors = criticalRisk
+                    ? 'bg-red-700 text-white dark:bg-red-600'
+                    : 'bg-amber-500 text-amber-950 dark:bg-amber-400 dark:text-amber-950';
+
+                  return (
+                    <article key={row.studentId || `${row.enrollmentId}-${row.studentName}`} className={`rounded-2xl border p-4 shadow-sm ${cardColors}`}>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h5 className="truncate font-extrabold text-gray-900 dark:text-white">{row.studentName}</h5>
+                          <p className="mt-1 truncate text-xs text-gray-600 dark:text-gray-300">
+                            {row.grade || 'Sem turma'} · {row.enrollmentId || 'Sem matrícula'}
+                          </p>
+                        </div>
+                        <span className={`shrink-0 rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-wide ${badgeColors}`}>
+                          {criticalRisk ? 'Risco crítico' : 'Abaixo do limite'}
+                        </span>
+                      </div>
+
+                      <div className="mt-4 flex items-end justify-between gap-3">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Frequência calculada</p>
+                          <p className={`mt-0.5 text-3xl font-black ${criticalRisk ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'}`}>
+                            {row.calculatedFrequency.toFixed(1)}%
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Mínimo</p>
+                          <p className="mt-1 text-lg font-extrabold text-gray-700 dark:text-gray-200">{frequencyThreshold}%</p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/80 dark:bg-black/30">
+                        <div
+                          className={`h-full rounded-full ${criticalRisk ? 'bg-red-600' : 'bg-amber-500'}`}
+                          style={{ width: `${Math.min(100, row.calculatedFrequency)}%` }}
+                        />
+                      </div>
+
+                      <div className="mt-4 grid grid-cols-3 divide-x divide-black/10 rounded-xl bg-white/70 py-2 text-center dark:divide-white/10 dark:bg-black/20">
+                        <div>
+                          <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Faltas</p>
+                          <p className="mt-0.5 font-black text-gray-800 dark:text-gray-100">{row.absences}</p>
+                        </div>
+                        <div>
+                          <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Limite</p>
+                          <p className="mt-0.5 font-black text-gray-800 dark:text-gray-100">{row.maximumAbsences}</p>
+                        </div>
+                        <div>
+                          <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Excedente</p>
+                          <p className={`mt-0.5 font-black ${row.excessAbsences > 0 ? 'text-red-700 dark:text-red-300' : 'text-gray-800 dark:text-gray-100'}`}>
+                            {row.excessAbsences}
+                          </p>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
