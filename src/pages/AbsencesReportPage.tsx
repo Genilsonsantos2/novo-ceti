@@ -144,6 +144,67 @@ const normalizeText = (value: string | null | undefined) =>
   (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const getRecoveryStudentKey = (row: Pick<FrequencyRecoveryComponent, 'studentId' | 'enrollmentId' | 'nomeAluno' | 'grade'>) =>
   normalizeText(row.enrollmentId) || row.studentId || normalizeText(`${row.nomeAluno}-${row.grade}`);
+const FREQUENCY_PAGE_SIZE = 1000;
+
+const loadSavedFrequencyHistory = async () => {
+  const batches: FrequencyImportBatch[] = [];
+  for (let offset = 0; ; offset += FREQUENCY_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('student_frequency_imports')
+      .select('id, period_start_date, period_end_date, grade, file_name, created_at')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(offset, offset + FREQUENCY_PAGE_SIZE - 1);
+    if (error) throw new Error(`Não foi possível carregar o histórico compartilhado: ${error.message}`);
+    const page = (data || []) as FrequencyImportBatch[];
+    batches.push(...page);
+    if (page.length < FREQUENCY_PAGE_SIZE) break;
+  }
+
+  const batchIndexes = new Map(batches.map((batch, index) => [batch.id, index]));
+  const latestByStudent = new Map<string, { record: FrequencyStoredRecord; batchIndex: number }>();
+  const batchChunkSize = 50;
+
+  for (let batchOffset = 0; batchOffset < batches.length; batchOffset += batchChunkSize) {
+    const batchIds = batches.slice(batchOffset, batchOffset + batchChunkSize).map(batch => batch.id);
+    for (let offset = 0; ; offset += FREQUENCY_PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from('student_frequency_records')
+        .select('import_id, student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
+        .in('import_id', batchIds)
+        .order('id', { ascending: true })
+        .range(offset, offset + FREQUENCY_PAGE_SIZE - 1);
+      if (error) throw new Error(`Não foi possível carregar os dados dos boletins: ${error.message}`);
+      const page = (data || []) as FrequencyStoredRecord[];
+
+      page.forEach(record => {
+        const batchIndex = batchIndexes.get(record.import_id || '');
+        if (batchIndex === undefined) return;
+        const key = normalizeText(record.enrollment_id)
+          || record.student_id
+          || normalizeText(`${record.student_name}-${record.grade}`);
+        const existing = latestByStudent.get(key);
+        if (!existing || batchIndex < existing.batchIndex) {
+          latestByStudent.set(key, { record, batchIndex });
+        }
+      });
+
+      if (page.length < FREQUENCY_PAGE_SIZE) break;
+    }
+  }
+
+  const rows = [...latestByStudent.values()].map(({ record }) => ({
+    studentId: record.student_id,
+    enrollmentId: record.enrollment_id,
+    studentName: record.student_name,
+    grade: record.grade,
+    schoolDays: record.school_days,
+    absences: record.absence_count,
+    frequency: Number(record.frequency),
+    source: 'BOLETIM' as const,
+  }));
+  return { batches, rows };
+};
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 interface AbsencesReportPageProps {
@@ -411,22 +472,24 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     let active = true;
     const loadLatestFrequencyImport = async () => {
       setFrequencyHistoryLoading(true);
-      const { data: imports, error: importError } = await supabase
-        .from('student_frequency_imports')
-        .select('id, period_start_date, period_end_date, grade, file_name, created_at')
-        .order('created_at', { ascending: false })
-        .limit(100);
-
-      if (!active) return;
-      if (importError) {
-        setFrequencyImportError(`Não foi possível carregar o histórico compartilhado. Aplique a migração supabase_frequency_tracking_migration.sql no Supabase. Detalhe: ${importError.message}`);
+      let allBatches: FrequencyImportBatch[];
+      let latestRows: FrequencyBulletinRow[];
+      try {
+        const history = await loadSavedFrequencyHistory();
+        allBatches = history.batches;
+        latestRows = history.rows;
+      } catch (error) {
+        if (!active) return;
+        const detail = error instanceof Error ? error.message : String(error);
+        setFrequencyImportError(`${detail}. Aplique a migração supabase_frequency_tracking_migration.sql no Supabase, se ainda não foi aplicada.`);
         setFrequencyHistoryLoading(false);
         return;
       }
 
-      const batches = (imports || []) as FrequencyImportBatch[];
+      if (!active) return;
+      const batches = allBatches.slice(0, 100);
       setFrequencyImportBatches(batches);
-      const latest = batches[0];
+      const latest = allBatches[0];
       if (!latest) {
         setFrequencyBulletinRows([]);
         setAllSavedFrequencyBulletinRows([]);
@@ -439,47 +502,8 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       setFrequencyGrade('ALL');
       setFrequencyStartDate(latest.period_start_date);
       setFrequencyEndDate(latest.period_end_date);
-
-      const { data: records, error: recordsError } = await supabase
-        .from('student_frequency_records')
-        .select('import_id, student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
-        .in('import_id', batches.map(batch => batch.id));
-
-      if (!active) return;
-      if (recordsError) {
-        setFrequencyImportError(`Não foi possível carregar os dados deste boletim: ${recordsError.message}`);
-      } else {
-        const recordsByImport = new Map<string, FrequencyStoredRecord[]>();
-        ((records || []) as FrequencyStoredRecord[]).forEach(record => {
-          if (!record.import_id) return;
-          const importRecords = recordsByImport.get(record.import_id) || [];
-          importRecords.push(record);
-          recordsByImport.set(record.import_id, importRecords);
-        });
-
-        const latestByStudent = new Map<string, FrequencyStoredRecord>();
-        batches.forEach(batch => {
-          (recordsByImport.get(batch.id) || []).forEach(record => {
-            const key = normalizeText(record.enrollment_id)
-              || record.student_id
-              || normalizeText(`${record.student_name}-${record.grade}`);
-            if (!latestByStudent.has(key)) latestByStudent.set(key, record);
-          });
-        });
-
-        const latestRows = [...latestByStudent.values()].map(record => ({
-          studentId: record.student_id,
-          enrollmentId: record.enrollment_id,
-          studentName: record.student_name,
-          grade: record.grade,
-          schoolDays: record.school_days,
-          absences: record.absence_count,
-          frequency: Number(record.frequency),
-          source: 'BOLETIM',
-        }));
-        setFrequencyBulletinRows(latestRows);
-        setAllSavedFrequencyBulletinRows(latestRows);
-      }
+      setFrequencyBulletinRows(latestRows);
+      setAllSavedFrequencyBulletinRows(latestRows);
 
       const { data: componentRecords, error: componentError } = await supabase
         .from('student_frequency_components')
@@ -1295,61 +1319,16 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
   const handleRefreshFrequencyHistory = async () => {
     setFrequencyHistoryLoading(true);
     setFrequencyImportError('');
-    const { data, error } = await supabase
-      .from('student_frequency_imports')
-      .select('id, period_start_date, period_end_date, grade, file_name, created_at')
-      .order('created_at', { ascending: false })
-      .limit(100);
-
-    if (error) {
-      setFrequencyImportError(`Não foi possível atualizar o histórico compartilhado: ${error.message}`);
-    } else {
-      const batches = (data || []) as FrequencyImportBatch[];
+    try {
+      const history = await loadSavedFrequencyHistory();
+      const batches = history.batches.slice(0, 100);
       setFrequencyImportBatches(batches);
+      setAllSavedFrequencyBulletinRows(history.rows);
 
       if (batches.length === 0) {
         setFrequencyBulletinRows([]);
-        setAllSavedFrequencyBulletinRows([]);
         setFrequencyRecoveryComponents([]);
       } else {
-        const { data: records, error: recordsError } = await supabase
-          .from('student_frequency_records')
-          .select('import_id, student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
-          .in('import_id', batches.map(batch => batch.id));
-
-        if (recordsError) {
-          setFrequencyImportError(`Não foi possível atualizar os dados dos boletins: ${recordsError.message}`);
-        } else {
-          const recordsByImport = new Map<string, FrequencyStoredRecord[]>();
-          ((records || []) as FrequencyStoredRecord[]).forEach(record => {
-            if (!record.import_id) return;
-            const importRecords = recordsByImport.get(record.import_id) || [];
-            importRecords.push(record);
-            recordsByImport.set(record.import_id, importRecords);
-          });
-
-          const latestByStudent = new Map<string, FrequencyStoredRecord>();
-          batches.forEach(batch => {
-            (recordsByImport.get(batch.id) || []).forEach(record => {
-              const key = normalizeText(record.enrollment_id)
-                || record.student_id
-                || normalizeText(`${record.student_name}-${record.grade}`);
-              if (!latestByStudent.has(key)) latestByStudent.set(key, record);
-            });
-          });
-          const latestRows = [...latestByStudent.values()].map(record => ({
-            studentId: record.student_id,
-            enrollmentId: record.enrollment_id,
-            studentName: record.student_name,
-            grade: record.grade,
-            schoolDays: record.school_days,
-            absences: record.absence_count,
-            frequency: Number(record.frequency),
-            source: 'BOLETIM',
-          }));
-          setAllSavedFrequencyBulletinRows(latestRows);
-        }
-
         const { data: componentRecords, error: componentError } = await supabase
           .from('student_frequency_components')
           .select('import_id, student_id, enrollment_id, student_name, grade, component_name, unit1, unit2, unit3, final_recovery, final_average, absence_count, component_status, created_at')
@@ -1375,6 +1354,9 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
           })) as FrequencyRecoveryComponent[]);
         }
       }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      setFrequencyImportError(`Não foi possível atualizar o histórico compartilhado: ${detail}`);
     }
     setFrequencyHistoryLoading(false);
   };
