@@ -113,6 +113,7 @@ interface FrequencyStoredRecord {
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Amber for Faltas, Teal for Abonos
 const COLORS = ['#f59e0b', '#14b8a6']; 
+const MAX_ALLOWED_ABSENCES = 450;
 const normalizeText = (value: string | null | undefined) =>
   (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
@@ -699,19 +700,13 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       .sort((a, b) => (a.frequency ?? Infinity) - (b.frequency ?? Infinity));
   }, [allStudents, frequencyGrade, frequencySearch, frequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
 
-  const frequencyRiskRows = useMemo(() => frequencyRows.flatMap(row => {
-    if (row.schoolDays <= 0) return [];
-    const calculatedFrequency = Math.max(0, ((row.schoolDays - row.absences) / row.schoolDays) * 100);
-    if (calculatedFrequency >= frequencyThreshold) return [];
-
-    const maximumAbsences = Math.floor(row.schoolDays * (1 - frequencyThreshold / 100));
-    return [{
+  const frequencyRiskRows = useMemo(() => frequencyRows
+    .filter(row => row.absences >= MAX_ALLOWED_ABSENCES)
+    .map(row => ({
       ...row,
-      calculatedFrequency,
-      maximumAbsences,
-      excessAbsences: Math.max(0, row.absences - maximumAbsences),
-    }];
-  }), [frequencyRows, frequencyThreshold]);
+      maximumAbsences: MAX_ALLOWED_ABSENCES,
+      excessAbsences: Math.max(0, row.absences - MAX_ALLOWED_ABSENCES),
+    })), [frequencyRows]);
 
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
   const allGrades = useMemo(() => {
@@ -2691,21 +2686,21 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-100 bg-gradient-to-r from-rose-50 via-red-50 to-orange-50 px-5 py-5 dark:border-rose-900/50 dark:from-rose-950/40 dark:via-red-950/30 dark:to-orange-950/20">
               <div>
                 <p className="text-[10px] font-black uppercase tracking-[0.18em] text-rose-700 dark:text-rose-300">Acompanhamento preventivo</p>
-                <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Alunos em risco por frequência</h4>
+                <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Alunos no limite de faltas</h4>
                 <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
-                  Estimativa: (dias letivos − faltas) ÷ dias letivos × 100. Abaixo de {frequencyThreshold}% no período selecionado; confirme os dados no boletim oficial.
+                  Limite máximo: {MAX_ALLOWED_ABSENCES} faltas. O painel lista alunos que atingiram ou ultrapassaram esse total no período selecionado.
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <span className="rounded-xl border border-rose-200 bg-white/80 px-3 py-2 text-center dark:border-rose-800 dark:bg-zinc-900/70">
                   <span className="block text-2xl font-black text-rose-700 dark:text-rose-300">{frequencyRiskRows.length}</span>
-                  <span className="block text-[9px] font-black uppercase tracking-wide text-rose-700 dark:text-rose-300">Em risco</span>
+                  <span className="block text-[9px] font-black uppercase tracking-wide text-rose-700 dark:text-rose-300">No limite ou acima</span>
                 </span>
                 <span className="rounded-xl border border-red-200 bg-red-100/80 px-3 py-2 text-center dark:border-red-900 dark:bg-red-950/50">
                   <span className="block text-2xl font-black text-red-800 dark:text-red-300">
-                    {frequencyRiskRows.filter(row => row.calculatedFrequency < frequencyThreshold - 10).length}
+                    {frequencyRiskRows.filter(row => row.absences > MAX_ALLOWED_ABSENCES).length}
                   </span>
-                  <span className="block text-[9px] font-black uppercase tracking-wide text-red-800 dark:text-red-300">Crítico</span>
+                  <span className="block text-[9px] font-black uppercase tracking-wide text-red-800 dark:text-red-300">Acima de {MAX_ALLOWED_ABSENCES}</span>
                 </span>
               </div>
             </div>
@@ -2713,18 +2708,18 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
               <div className="flex items-center gap-3 px-5 py-7">
                 <span className="material-symbols-outlined flex h-11 w-11 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">task_alt</span>
                 <div>
-                  <p className="font-bold text-emerald-800 dark:text-emerald-300">Nenhum aluno abaixo do limite</p>
-                  <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Não há alunos em risco com os dados e filtros selecionados.</p>
+                  <p className="font-bold text-emerald-800 dark:text-emerald-300">Nenhum aluno atingiu o limite de {MAX_ALLOWED_ABSENCES} faltas</p>
+                  <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Não há alunos no limite ou acima dele com os filtros selecionados.</p>
                 </div>
               </div>
             ) : (
               <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
                 {frequencyRiskRows.map(row => {
-                  const criticalRisk = row.calculatedFrequency < frequencyThreshold - 10;
-                  const cardColors = criticalRisk
+                  const overLimit = row.absences > MAX_ALLOWED_ABSENCES;
+                  const cardColors = overLimit
                     ? 'border-red-300 bg-gradient-to-br from-red-50 to-rose-100 dark:border-red-900 dark:from-red-950/50 dark:to-rose-950/30'
                     : 'border-amber-300 bg-gradient-to-br from-amber-50 to-orange-50 dark:border-amber-900 dark:from-amber-950/40 dark:to-orange-950/20';
-                  const badgeColors = criticalRisk
+                  const badgeColors = overLimit
                     ? 'bg-red-700 text-white dark:bg-red-600'
                     : 'bg-amber-500 text-amber-950 dark:bg-amber-400 dark:text-amber-950';
 
@@ -2738,27 +2733,27 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
                           </p>
                         </div>
                         <span className={`shrink-0 rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-wide ${badgeColors}`}>
-                          {criticalRisk ? 'Risco crítico' : 'Abaixo do limite'}
+                          {overLimit ? 'Acima do limite' : 'No limite'}
                         </span>
                       </div>
 
                       <div className="mt-4 flex items-end justify-between gap-3">
                         <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Frequência calculada</p>
-                          <p className={`mt-0.5 text-3xl font-black ${criticalRisk ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'}`}>
-                            {row.calculatedFrequency.toFixed(1)}%
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Faltas acumuladas</p>
+                          <p className={`mt-0.5 text-3xl font-black ${overLimit ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'}`}>
+                            {row.absences}
                           </p>
                         </div>
                         <div className="text-right">
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Mínimo</p>
-                          <p className="mt-1 text-lg font-extrabold text-gray-700 dark:text-gray-200">{frequencyThreshold}%</p>
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Limite máximo</p>
+                          <p className="mt-1 text-lg font-extrabold text-gray-700 dark:text-gray-200">{MAX_ALLOWED_ABSENCES}</p>
                         </div>
                       </div>
 
                       <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/80 dark:bg-black/30">
                         <div
-                          className={`h-full rounded-full ${criticalRisk ? 'bg-red-600' : 'bg-amber-500'}`}
-                          style={{ width: `${Math.min(100, row.calculatedFrequency)}%` }}
+                          className={`h-full rounded-full ${overLimit ? 'bg-red-600' : 'bg-amber-500'}`}
+                          style={{ width: `${Math.min(100, (row.absences / MAX_ALLOWED_ABSENCES) * 100)}%` }}
                         />
                       </div>
 
