@@ -102,6 +102,7 @@ interface FrequencyImportBatch {
 }
 
 interface FrequencyStoredRecord {
+  import_id?: string;
   student_id: string | null;
   enrollment_id: string;
   student_name: string;
@@ -426,26 +427,45 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       setFrequencyImportBatches(batches);
       const latest = batches[0];
       if (!latest) {
+        setFrequencyBulletinRows([]);
         setFrequencyRecoveryComponents([]);
         setFrequencyHistoryLoading(false);
         return;
       }
 
-      setSelectedFrequencyImportId(latest.id);
+      setSelectedFrequencyImportId('');
+      setFrequencyGrade('ALL');
       setFrequencyStartDate(latest.period_start_date);
       setFrequencyEndDate(latest.period_end_date);
-      if (latest.grade) setFrequencyGrade(latest.grade);
 
       const { data: records, error: recordsError } = await supabase
         .from('student_frequency_records')
-        .select('student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
-        .eq('import_id', latest.id);
+        .select('import_id, student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
+        .in('import_id', batches.map(batch => batch.id));
 
       if (!active) return;
       if (recordsError) {
         setFrequencyImportError(`Não foi possível carregar os dados deste boletim: ${recordsError.message}`);
       } else {
-        setFrequencyBulletinRows(((records || []) as FrequencyStoredRecord[]).map(record => ({
+        const recordsByImport = new Map<string, FrequencyStoredRecord[]>();
+        ((records || []) as FrequencyStoredRecord[]).forEach(record => {
+          if (!record.import_id) return;
+          const importRecords = recordsByImport.get(record.import_id) || [];
+          importRecords.push(record);
+          recordsByImport.set(record.import_id, importRecords);
+        });
+
+        const latestByStudent = new Map<string, FrequencyStoredRecord>();
+        batches.forEach(batch => {
+          (recordsByImport.get(batch.id) || []).forEach(record => {
+            const key = normalizeText(record.enrollment_id)
+              || record.student_id
+              || normalizeText(`${record.student_name}-${record.grade}`);
+            if (!latestByStudent.has(key)) latestByStudent.set(key, record);
+          });
+        });
+
+        setFrequencyBulletinRows([...latestByStudent.values()].map(record => ({
           studentId: record.student_id,
           enrollmentId: record.enrollment_id,
           studentName: record.student_name,
@@ -489,6 +509,27 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
 
     loadLatestFrequencyImport();
     return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let refreshTimer: number | null = null;
+    const refreshFrequencyData = () => {
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        void handleRefreshFrequencyHistory();
+      }, 300);
+    };
+    const subscription = supabase
+      .channel('frequency-history-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_frequency_imports' }, refreshFrequencyData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_frequency_records' }, refreshFrequencyData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_frequency_components' }, refreshFrequencyData)
+      .subscribe();
+
+    return () => {
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      supabase.removeChannel(subscription);
+    };
   }, []);
 
   // ── Data Fetching ───────────────────────────────────────────────────────────
@@ -769,6 +810,10 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       maximumAbsences: MAX_ALLOWED_ABSENCES,
       excessAbsences: Math.max(0, row.absences - MAX_ALLOWED_ABSENCES),
     })), [frequencyRows]);
+
+  const frequencyBelowThresholdRows = useMemo(() =>
+    frequencyRows.filter(row => row.frequency !== null && row.frequency < frequencyThreshold),
+  [frequencyRows, frequencyThreshold]);
 
   const latestRecoveryComponents = useMemo(() => {
     const latestByStudentSubject = new Map<string, FrequencyRecoveryComponent>();
@@ -1155,8 +1200,9 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     setFrequencyImportError('');
     setFrequencyImportMessage('');
     if (!importId) {
-      setFrequencyBulletinRows([]);
       setFrequencyUploadFileName('');
+      setFrequencyGrade('ALL');
+      await handleRefreshFrequencyHistory();
       return;
     }
 
@@ -1207,7 +1253,75 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     if (error) {
       setFrequencyImportError(`Não foi possível atualizar o histórico compartilhado: ${error.message}`);
     } else {
-      setFrequencyImportBatches((data || []) as FrequencyImportBatch[]);
+      const batches = (data || []) as FrequencyImportBatch[];
+      setFrequencyImportBatches(batches);
+
+      if (batches.length === 0) {
+        setFrequencyBulletinRows([]);
+        setFrequencyRecoveryComponents([]);
+      } else {
+        const { data: records, error: recordsError } = await supabase
+          .from('student_frequency_records')
+          .select('import_id, student_id, enrollment_id, student_name, grade, school_days, absence_count, frequency')
+          .in('import_id', batches.map(batch => batch.id));
+
+        if (recordsError) {
+          setFrequencyImportError(`Não foi possível atualizar os dados dos boletins: ${recordsError.message}`);
+        } else {
+          const recordsByImport = new Map<string, FrequencyStoredRecord[]>();
+          ((records || []) as FrequencyStoredRecord[]).forEach(record => {
+            if (!record.import_id) return;
+            const importRecords = recordsByImport.get(record.import_id) || [];
+            importRecords.push(record);
+            recordsByImport.set(record.import_id, importRecords);
+          });
+
+          const latestByStudent = new Map<string, FrequencyStoredRecord>();
+          batches.forEach(batch => {
+            (recordsByImport.get(batch.id) || []).forEach(record => {
+              const key = normalizeText(record.enrollment_id)
+                || record.student_id
+                || normalizeText(`${record.student_name}-${record.grade}`);
+              if (!latestByStudent.has(key)) latestByStudent.set(key, record);
+            });
+          });
+          setFrequencyBulletinRows([...latestByStudent.values()].map(record => ({
+            studentId: record.student_id,
+            enrollmentId: record.enrollment_id,
+            studentName: record.student_name,
+            grade: record.grade,
+            schoolDays: record.school_days,
+            absences: record.absence_count,
+            frequency: Number(record.frequency),
+            source: 'BOLETIM',
+          })));
+        }
+
+        const { data: componentRecords, error: componentError } = await supabase
+          .from('student_frequency_components')
+          .select('import_id, student_id, enrollment_id, student_name, grade, component_name, unit1, unit2, unit3, final_recovery, final_average, absence_count, component_status, created_at')
+          .in('import_id', batches.map(batch => batch.id))
+          .order('created_at', { ascending: false });
+
+        if (!componentError) {
+          setFrequencyRecoveryComponents(((componentRecords || []) as FrequencyStoredComponent[]).map(record => ({
+            studentId: record.student_id,
+            enrollmentId: record.enrollment_id,
+            nomeAluno: record.student_name,
+            grade: record.grade,
+            componente: record.component_name,
+            unidade1: record.unit1,
+            unidade2: record.unit2,
+            unidade3: record.unit3,
+            recuperacaoFinal: record.final_recovery,
+            mediaFinal: record.final_average,
+            faltas: record.absence_count,
+            situacaoComponente: record.component_status,
+            importId: record.import_id,
+            createdAt: record.created_at,
+          })) as FrequencyRecoveryComponent[]);
+        }
+      }
     }
     setFrequencyHistoryLoading(false);
   };
@@ -2776,7 +2890,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
                 </label>
                 <select value={frequencyGrade} onChange={e => setFrequencyGrade(e.target.value)} className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
                   <option value="ALL">Todas as turmas</option>
-                  {allGrades.map(grade => <option key={grade} value={grade}>{grade}</option>)}
+                  {frequencyGrades.map(grade => <option key={grade} value={grade}>{grade}</option>)}
                 </select>
               </div>
             </div>
@@ -2795,7 +2909,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
               </label>
               <div className="flex flex-col justify-center rounded-xl border border-red-200 bg-red-50 p-3">
                 <span className="text-xs font-bold uppercase text-red-700">Abaixo de {frequencyThreshold}%</span>
-                <span className="mt-1 text-3xl font-black text-red-700">{frequencyRiskRows.length}</span>
+                <span className="mt-1 text-3xl font-black text-red-700">{frequencyBelowThresholdRows.length}</span>
               </div>
               <div className="flex flex-col justify-center rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
                 <span className="text-xs font-bold uppercase text-gray-600 dark:text-gray-300">Alunos analisados</span>
@@ -2889,6 +3003,55 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
             {frequencyImportMessage && <p role="status" className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{frequencyImportMessage}</p>}
             {frequencyImportError && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{frequencyImportError}</p>}
           </div>
+
+          <section className="overflow-hidden rounded-2xl border border-red-200 bg-white shadow-sm dark:border-red-900/50 dark:bg-zinc-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-red-100 bg-red-50 px-5 py-4 dark:border-red-900/50 dark:bg-red-950/30">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.18em] text-red-700 dark:text-red-300">Situação solicitada</p>
+                <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Alunos abaixo de {frequencyThreshold}% de frequência</h4>
+                <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                  {frequencyGrade === 'ALL' ? 'Todas as turmas' : frequencyGrade} · os resultados permanecem no painel até serem atualizados por um novo boletim.
+                </p>
+              </div>
+              <span className="rounded-xl border border-red-200 bg-white px-3 py-2 text-center dark:border-red-800 dark:bg-zinc-900">
+                <span className="block text-2xl font-black text-red-700">{frequencyBelowThresholdRows.length}</span>
+                <span className="block text-[9px] font-black uppercase text-red-700">Alunos</span>
+              </span>
+            </div>
+            {frequencyBelowThresholdRows.length === 0 ? (
+              <p className="px-5 py-6 text-sm font-semibold text-gray-500 dark:text-gray-400">
+                Nenhum aluno está abaixo do limite selecionado.
+              </p>
+            ) : (
+              <div className="max-h-96 overflow-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="sticky top-0 bg-gray-50 dark:bg-zinc-900">
+                    <tr>
+                      <th className="px-4 py-3 font-bold text-gray-600 dark:text-gray-300">Aluno</th>
+                      <th className="px-4 py-3 font-bold text-gray-600 dark:text-gray-300">Turma</th>
+                      <th className="px-4 py-3 text-center font-bold text-gray-600 dark:text-gray-300">Faltas</th>
+                      <th className="px-4 py-3 text-center font-bold text-gray-600 dark:text-gray-300">Frequência</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-zinc-700">
+                    {frequencyBelowThresholdRows.map(row => (
+                      <tr key={row.studentId || `${row.enrollmentId}-${row.studentName}`} className="bg-red-50/50 dark:bg-red-950/20">
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-gray-800 dark:text-gray-100">{row.studentName}</div>
+                          <div className="mt-0.5 text-xs text-gray-500">{row.enrollmentId || 'Sem matrícula'}</div>
+                        </td>
+                        <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{row.grade || 'Sem turma'}</td>
+                        <td className="px-4 py-3 text-center font-black text-amber-700">{row.absences}</td>
+                        <td className="px-4 py-3 text-center">
+                          <span className="rounded-full bg-red-100 px-3 py-1 font-black text-red-700">{row.frequency?.toFixed(1)}%</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
 
           <section className="overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-sm dark:border-rose-900/50 dark:bg-zinc-800">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-100 bg-gradient-to-r from-rose-50 via-red-50 to-orange-50 px-5 py-5 dark:border-rose-900/50 dark:from-rose-950/40 dark:via-red-950/30 dark:to-orange-950/20">
