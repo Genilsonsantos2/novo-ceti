@@ -688,6 +688,20 @@ export const AbsencesReportPage: React.FC = () => {
       .sort((a, b) => (a.frequency ?? Infinity) - (b.frequency ?? Infinity));
   }, [allStudents, frequencyGrade, frequencySearch, frequencyBulletinRows, absences, frequencyStartDate, frequencyEndDate, frequencySchoolDays]);
 
+  const frequencyRiskRows = useMemo(() => frequencyRows.flatMap(row => {
+    if (row.schoolDays <= 0) return [];
+    const calculatedFrequency = Math.max(0, ((row.schoolDays - row.absences) / row.schoolDays) * 100);
+    if (calculatedFrequency >= frequencyThreshold) return [];
+
+    const maximumAbsences = Math.floor(row.schoolDays * (1 - frequencyThreshold / 100));
+    return [{
+      ...row,
+      calculatedFrequency,
+      maximumAbsences,
+      excessAbsences: Math.max(0, row.absences - maximumAbsences),
+    }];
+  }), [frequencyRows, frequencyThreshold]);
+
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
   const allGrades = useMemo(() => {
     const set = new Set([...allStudents.map(s => s.grade), ...guestStudents.map(s => s.grade)].filter(Boolean));
@@ -2572,7 +2586,7 @@ export const AbsencesReportPage: React.FC = () => {
               </label>
               <div className="flex flex-col justify-center rounded-xl border border-red-200 bg-red-50 p-3">
                 <span className="text-xs font-bold uppercase text-red-700">Abaixo de {frequencyThreshold}%</span>
-                <span className="mt-1 text-3xl font-black text-red-700">{frequencyRows.filter(row => row.frequency !== null && row.frequency < frequencyThreshold).length}</span>
+                <span className="mt-1 text-3xl font-black text-red-700">{frequencyRiskRows.length}</span>
               </div>
               <div className="flex flex-col justify-center rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
                 <span className="text-xs font-bold uppercase text-gray-600 dark:text-gray-300">Alunos analisados</span>
@@ -2666,6 +2680,55 @@ export const AbsencesReportPage: React.FC = () => {
             {frequencyImportMessage && <p role="status" className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{frequencyImportMessage}</p>}
             {frequencyImportError && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{frequencyImportError}</p>}
           </div>
+
+          <section className="overflow-hidden rounded-2xl border border-red-200 bg-white shadow-sm dark:border-red-900/50 dark:bg-zinc-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-red-100 bg-red-50 px-5 py-4 dark:border-red-900/50 dark:bg-red-950/20">
+              <div>
+                <h4 className="text-lg font-extrabold text-red-800 dark:text-red-300">Risco matemático de reprovação por frequência</h4>
+                <p className="mt-1 text-xs text-red-700 dark:text-red-400">
+                  Estimativa: (dias letivos − faltas) ÷ dias letivos × 100. Abaixo de {frequencyThreshold}% no período selecionado; confirme os dados no boletim oficial.
+                </p>
+              </div>
+              <span className="rounded-full bg-red-100 px-3 py-1 text-sm font-black text-red-800 dark:bg-red-900/60 dark:text-red-200">
+                {frequencyRiskRows.length} aluno(s)
+              </span>
+            </div>
+            {frequencyRiskRows.length === 0 ? (
+              <p className="px-5 py-6 text-sm font-semibold text-gray-500 dark:text-gray-400">
+                Nenhum aluno abaixo do limite com os dados e filtros atuais.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-left text-sm">
+                  <thead className="bg-gray-50 text-xs uppercase text-gray-500 dark:bg-zinc-900 dark:text-gray-400">
+                    <tr>
+                      <th className="px-5 py-3">Aluno</th>
+                      <th className="px-4 py-3">Turma</th>
+                      <th className="px-4 py-3 text-center">Frequência</th>
+                      <th className="px-4 py-3 text-center">Faltas atuais</th>
+                      <th className="px-4 py-3 text-center">Máximo permitido</th>
+                      <th className="px-4 py-3 text-center">Acima do limite</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-zinc-700">
+                    {frequencyRiskRows.map(row => (
+                      <tr key={row.studentId || `${row.enrollmentId}-${row.studentName}`}>
+                        <td className="px-5 py-3">
+                          <div className="font-bold text-gray-800 dark:text-gray-100">{row.studentName}</div>
+                          <div className="mt-0.5 text-xs text-gray-500">{row.enrollmentId || 'Sem matrícula'}</div>
+                        </td>
+                        <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{row.grade || 'Sem turma'}</td>
+                        <td className="px-4 py-3 text-center font-black text-red-700 dark:text-red-300">{row.calculatedFrequency.toFixed(1)}%</td>
+                        <td className="px-4 py-3 text-center font-bold text-gray-700 dark:text-gray-300">{row.absences}</td>
+                        <td className="px-4 py-3 text-center text-gray-700 dark:text-gray-300">{row.maximumAbsences ?? '—'}</td>
+                        <td className="px-4 py-3 text-center font-black text-red-700 dark:text-red-300">{row.excessAbsences ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
 
           <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-zinc-700 dark:bg-zinc-800">
             <table className="w-full text-left text-sm">
