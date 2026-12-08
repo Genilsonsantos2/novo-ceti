@@ -113,6 +113,8 @@ interface FrequencyStoredRecord {
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Amber for Faltas, Teal for Abonos
 const COLORS = ['#f59e0b', '#14b8a6']; 
+const normalizeText = (value: string | null | undefined) =>
+  (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 interface AbsencesReportPageProps {
@@ -1300,10 +1302,6 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     : 0;
 
   // ── Import Actions (PapaParse) ─────────────────────────────────────────────
-  const normalizeText = (value: string | null | undefined) => {
-    return (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-  };
-
   const buildCanonicalRow = (row: any) => {
     const canonical: Record<string, string> = {};
     const entries = Object.entries(row || {});
