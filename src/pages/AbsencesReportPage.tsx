@@ -257,6 +257,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
   const hydratedFromRealtimeRef = useRef(false);
   const reportPreferencesLoadedRef = useRef(false);
   const reportPreferencesUserIdRef = useRef<string | null>(null);
+  const recoveryFrequencyFallbackIdRef = useRef<string>(crypto.randomUUID());
 
   // ── Period Filter ───────────────────────────────────────────────────────────
   const [startDate, setStartDate] = useState(() => {
@@ -519,22 +520,27 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       setRecoveryRelationsLoading(true);
       setRecoveryRelationsError('');
       if (!active) return;
-      const [{ data: authData }, currentResult, legacyResult] = await Promise.all([
-        supabase.auth.getUser(),
+      const { data: authData } = await supabase.auth.getUser();
+      const userId = authData.user?.id;
+      if (!active) return;
+      const [currentResult, legacyResult] = await Promise.all([
         supabase
           .from('recovery_exam_relations')
           .select('id, title, entries, grade_names, created_at, updated_at')
           .order('updated_at', { ascending: false }),
-        supabase
-          .from('user_report_preferences')
-          .select('preferences, updated_at')
-          .eq('report_key', 'recovery-exam-relations')
-          .order('updated_at', { ascending: false }),
+        userId
+          ? supabase
+              .from('user_report_preferences')
+              .select('preferences, updated_at')
+              .eq('user_id', userId)
+              .eq('report_key', 'recovery-exam-relations')
+              .maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
       ]);
       if (!active) return;
       const { data, error } = currentResult;
       const legacyRelations: SavedRecoveryRelation[] = !legacyResult.error
-        ? (legacyResult.data || []).flatMap(row => {
+        ? ([legacyResult.data].filter(Boolean) as Array<{ preferences: unknown; updated_at: string }>).flatMap(row => {
             const preferences = row.preferences as Record<string, unknown> | null;
             if (!preferences || !Array.isArray(preferences.relations)) return [];
             return preferences.relations.flatMap((rawRelation: unknown) => {
@@ -1149,6 +1155,47 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       });
     return [...latestByStudentSubject.values()];
   }, [frequencyRecoveryComponents]);
+
+  useEffect(() => {
+    if (recoveryRelationsLoading || recoverySavedRelations.length > 0 || latestRecoveryComponents.length === 0) return;
+
+    const entriesByGrade = new Map<string, RecoveryExamEntry>();
+    latestRecoveryComponents.forEach(row => {
+      const grade = row.grade.trim() || 'Sem turma';
+      const subject = row.componente.trim();
+      if (!subject) return;
+      const student = allStudents.find(item =>
+        (row.studentId && item.id === row.studentId)
+        || (row.enrollmentId && normalizeText(row.enrollmentId) === normalizeText(item.enrollment_id))
+        || normalizeText(row.nomeAluno) === normalizeText(item.full_name)
+      );
+      if (!student) return;
+
+      const entryKey = `${grade}::${normalizeText(subject)}`;
+      const entry = entriesByGrade.get(entryKey) || {
+        id: crypto.randomUUID(),
+        grade,
+        subject,
+        teacher: '',
+        examDate: '',
+        studentIds: [],
+      };
+      if (!entry.studentIds.includes(student.id)) entry.studentIds.push(student.id);
+      entriesByGrade.set(entryKey, entry);
+    });
+
+    const entries = [...entriesByGrade.values()].filter(entry => entry.studentIds.length > 0);
+    if (entries.length === 0) return;
+    const now = new Date().toISOString();
+    setRecoverySavedRelations([{
+      id: recoveryFrequencyFallbackIdRef.current,
+      title: 'Turmas recuperadas do boletim',
+      entries,
+      gradeNames: {},
+      createdAt: now,
+      updatedAt: now,
+    }]);
+  }, [allStudents, latestRecoveryComponents, recoveryRelationsLoading, recoverySavedRelations.length]);
 
   const recoverySubjects = useMemo(() =>
     [...new Set([
