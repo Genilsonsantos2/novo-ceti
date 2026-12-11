@@ -31,7 +31,7 @@ const STATUS_OPTIONS: Array<{ value: ClosureStatus; label: string; color: string
   { value: 'APROVADO', label: 'Aprovado', color: 'border-emerald-200 bg-emerald-50 text-emerald-700' },
   { value: 'REPROVADO', label: 'Não aprovado', color: 'border-rose-200 bg-rose-50 text-rose-700' },
   { value: 'TRANSFERIDO', label: 'Transferido', color: 'border-amber-200 bg-amber-50 text-amber-700' },
-  { value: 'CONCLUIU', label: 'Concluiu', color: 'border-blue-200 bg-blue-50 text-blue-700' },
+  { value: 'CONCLUIU', label: 'Formado / Concluiu', color: 'border-blue-200 bg-blue-50 text-blue-700' },
 ];
 
 export const AcademicYearClosurePage: React.FC = () => {
@@ -118,6 +118,35 @@ export const AcademicYearClosurePage: React.FC = () => {
       ...current,
       [studentId]: { ...current[studentId], ...patch },
     }));
+  };
+
+  const isThirdYearGrade = (grade?: string | null) => {
+    if (!grade) return false;
+    const normalized = grade.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    return /(^|[^0-9])(3\s*[oaºª°]?|terceiro)([^0-9]|$)/i.test(normalized)
+      || /\b3[oaºª°]?\s*(ano|serie)\b/i.test(normalized);
+  };
+
+  const markGraduates = () => {
+    const graduates = filteredStudents.filter(student => isThirdYearGrade(student.grade));
+    if (graduates.length === 0) {
+      alert('Nenhum aluno do terceiro ano foi encontrado no filtro atual.');
+      return;
+    }
+    if (!window.confirm(`Marcar ${graduates.length} aluno(s) do terceiro ano como formados/concluintes?`)) return;
+
+    setClosures(current => {
+      const next = { ...current };
+      graduates.forEach(student => {
+        next[student.id] = {
+          ...next[student.id],
+          status: 'CONCLUIU',
+          next_grade: '',
+          notes: next[student.id].notes || 'Concluiu a última etapa ofertada pela escola.',
+        };
+      });
+      return next;
+    });
   };
 
   const saveClosures = async () => {
@@ -215,6 +244,9 @@ export const AcademicYearClosurePage: React.FC = () => {
           <button onClick={exportResults} className="inline-flex items-center gap-2 rounded-xl border border-primary/15 bg-white px-4 py-3 text-sm font-bold text-primary">
             <span className="material-symbols-outlined text-lg">download</span>Exportar
           </button>
+          <button onClick={markGraduates} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-bold text-blue-700">
+            <span className="material-symbols-outlined text-lg">school</span>Marcar terceiros como formados
+          </button>
           <button onClick={saveClosures} disabled={saving || loading} className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700 disabled:opacity-50">
             <span className="material-symbols-outlined text-lg">save</span>{saving ? 'Salvando...' : 'Salvar fechamento'}
           </button>
@@ -277,7 +309,13 @@ export const AcademicYearClosurePage: React.FC = () => {
                       <td className="px-4 py-4">
                         <select
                           value={closure.status}
-                          onChange={event => updateClosure(student.id, { status: event.target.value as ClosureStatus })}
+                          onChange={event => {
+                            const status = event.target.value as ClosureStatus;
+                            updateClosure(student.id, {
+                              status,
+                              ...(status === 'CONCLUIU' ? { next_grade: '' } : {}),
+                            });
+                          }}
                           className="w-44 rounded-lg border border-gray-200 px-3 py-2 text-xs font-bold text-slate-700"
                         >
                           {STATUS_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -288,6 +326,7 @@ export const AcademicYearClosurePage: React.FC = () => {
                           value={closure.next_grade}
                           onChange={event => updateClosure(student.id, { next_grade: event.target.value })}
                           placeholder="Ex.: 2º Ano A"
+                          disabled={closure.status === 'CONCLUIU'}
                           className="w-44 rounded-lg border border-gray-200 px-3 py-2 text-xs text-slate-700"
                         />
                       </td>
