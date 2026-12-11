@@ -66,7 +66,11 @@ BEGIN
     SELECT
       (relation->>'id')::UUID,
       COALESCE(NULLIF(BTRIM(relation->>'title'), ''), 'Relação de recuperação'),
-      relation->'entries',
+      CASE
+        WHEN jsonb_typeof(relation->'entries') = 'array'
+          THEN relation->'entries'
+        ELSE '[]'::jsonb
+      END,
       CASE
         WHEN jsonb_typeof(relation->'gradeNames') = 'object'
           THEN relation->'gradeNames'

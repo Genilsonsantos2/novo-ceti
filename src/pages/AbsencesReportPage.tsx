@@ -540,26 +540,21 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
             return preferences.relations.flatMap((rawRelation: unknown) => {
               if (!rawRelation || typeof rawRelation !== 'object' || Array.isArray(rawRelation)) return [];
               const relation = rawRelation as Record<string, unknown>;
-              if (typeof relation.id !== 'string'
-                || typeof relation.title !== 'string'
-                || !Array.isArray(relation.entries)) return [];
+              if (typeof relation.id !== 'string' || !Array.isArray(relation.entries)) return [];
+              if (relation.id.trim() === '') return [];
               const entries = relation.entries.flatMap((rawEntry: unknown) => {
                 if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return [];
                 const entry = rawEntry as Record<string, unknown>;
-                if (typeof entry.id !== 'string'
-                  || typeof entry.grade !== 'string'
-                  || typeof entry.subject !== 'string'
-                  || typeof entry.teacher !== 'string'
-                  || typeof entry.examDate !== 'string'
-                  || !Array.isArray(entry.studentIds)) return [];
-                if (!entry.studentIds.every((studentId): studentId is string => typeof studentId === 'string')) return [];
+                const studentIds = Array.isArray(entry.studentIds)
+                  ? entry.studentIds.filter((studentId): studentId is string => typeof studentId === 'string')
+                  : [];
                 return [{
-                  id: entry.id,
-                  grade: entry.grade,
-                  subject: entry.subject,
-                  teacher: entry.teacher,
-                  examDate: entry.examDate,
-                  studentIds: entry.studentIds,
+                  id: typeof entry.id === 'string' && entry.id.trim() ? entry.id : crypto.randomUUID(),
+                  grade: typeof entry.grade === 'string' ? entry.grade : '',
+                  subject: typeof entry.subject === 'string' ? entry.subject : '',
+                  teacher: typeof entry.teacher === 'string' ? entry.teacher : '',
+                  examDate: typeof entry.examDate === 'string' ? entry.examDate : '',
+                  studentIds,
                 }];
               });
               if (entries.length === 0) return [];
@@ -573,7 +568,9 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
                 : {};
               return [{
                 id: relation.id,
-                title: relation.title,
+                title: typeof relation.title === 'string' && relation.title.trim()
+                  ? relation.title
+                  : 'Relação de recuperação',
                 entries,
                 gradeNames,
                 createdAt: typeof relation.createdAt === 'string' ? relation.createdAt : fallbackDate,
