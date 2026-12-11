@@ -94,6 +94,11 @@ export const AdminLayout: React.FC = () => {
                 Revisão de cadastros
               </NavLink>
 
+              <NavLink to="/academic-year" className={({ isActive }) => navItemClass({ isActive })}>
+                <span className="material-symbols-outlined text-lg">event_available</span>
+                Fechamento anual
+              </NavLink>
+
               <NavLink to="/school-documents" className={({ isActive }) => navItemClass({ isActive })}>
                 <span className="material-symbols-outlined text-lg">description</span>
                 Modelos de documentos

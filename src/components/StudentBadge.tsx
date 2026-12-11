@@ -7,6 +7,8 @@ interface StudentBadgeProps {
 }
 
 export const StudentBadge: React.FC<StudentBadgeProps> = ({ student, showPhoto = true }) => {
+  const validityYear = student.card_validity_year || student.academic_year || new Date().getFullYear();
+
   return (
     <div 
       className="w-[85.6mm] h-[54mm] shrink-0 rounded-[10px] overflow-hidden shadow-none print:shadow-none mx-auto relative bg-white border border-gray-200 flex flex-col"
@@ -22,7 +24,7 @@ export const StudentBadge: React.FC<StudentBadgeProps> = ({ student, showPhoto =
       </div>
 
       {/* Header */}
-      <div className="h-[12mm] bg-[#001e40] text-white px-3 flex justify-between items-center relative z-20 shrink-0">
+      <div className="h-[12mm] bg-gradient-to-r from-[#001e40] via-[#063a70] to-[#0f6aa8] text-white px-3 flex justify-between items-center relative z-20 shrink-0">
         <div className="flex items-center gap-2">
           <div className="bg-white p-0.5 rounded shadow-sm">
             <img src="/ceti-logo.png" alt="Logo" className="w-7 h-7 object-contain" />
@@ -34,7 +36,7 @@ export const StudentBadge: React.FC<StudentBadgeProps> = ({ student, showPhoto =
         </div>
         <div className="text-right border-l border-white/20 pl-2">
           <div className="text-[5px] font-black uppercase tracking-widest opacity-60">Vigência</div>
-          <div className="text-[11px] font-black">2026</div>
+          <div className="text-[12px] font-black tracking-wide">{validityYear}</div>
         </div>
       </div>
 

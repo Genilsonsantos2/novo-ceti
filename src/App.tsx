@@ -26,6 +26,7 @@ import { SchoolCalendarPage } from './pages/SchoolCalendarPage';
 import { DataQualityPage } from './pages/DataQualityPage';
 import { SchoolDocumentsPage } from './pages/SchoolDocumentsPage';
 import { FrequencyPageErrorBoundary } from './components/FrequencyPageErrorBoundary';
+import { AcademicYearClosurePage } from './pages/AcademicYearClosurePage';
 
 const ProtectedRoute = ({ children, allowedRoles }: { children: JSX.Element, allowedRoles?: string[] }) => {
   const { user, profile, loading } = useAuth();
@@ -108,6 +109,12 @@ function AppRoutes() {
         <Route path="/data-quality" element={
           <ProtectedRoute allowedRoles={['ADM', 'DIRETOR']}>
             <DataQualityPage />
+          </ProtectedRoute>
+        } />
+
+        <Route path="/academic-year" element={
+          <ProtectedRoute allowedRoles={['ADM', 'DIRETOR']}>
+            <AcademicYearClosurePage />
           </ProtectedRoute>
         } />
 
