@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from '../lib/supabase';
 import { useSearchParams } from 'react-router-dom';
 import { addDays, addYears, differenceInCalendarDays, eachDayOfInterval, format, parseISO, subDays, isAfter } from 'date-fns';
@@ -119,6 +120,36 @@ interface FrequencyRecoveryComponent extends SigeducComponentRow {
   createdAt: string;
 }
 
+interface RecoveryExamEntry {
+  id: string;
+  grade: string;
+  subject: string;
+  teacher: string;
+  examDate: string;
+  studentIds: string[];
+}
+
+interface SavedRecoveryRelation {
+  id: string;
+  title: string;
+  entries: RecoveryExamEntry[];
+  gradeNames: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SavedRecoveryGradeGroup {
+  grade: string;
+  displayGrade: string;
+  relations: Array<{
+    relation: SavedRecoveryRelation;
+    entries: RecoveryExamEntry[];
+    studentCount: number;
+  }>;
+  relationCount: number;
+  examCount: number;
+}
+
 interface FrequencyStoredComponent {
   import_id: string;
   student_id: string | null;
@@ -143,7 +174,7 @@ const MAX_ALLOWED_ABSENCES = 450;
 const normalizeText = (value: string | null | undefined) =>
   (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const getRecoveryStudentKey = (row: Pick<FrequencyRecoveryComponent, 'studentId' | 'enrollmentId' | 'nomeAluno' | 'grade'>) =>
-  normalizeText(row.enrollmentId) || row.studentId || normalizeText(`${row.nomeAluno}-${row.grade}`);
+  row.studentId || normalizeText(row.enrollmentId) || normalizeText(`${row.nomeAluno}-${row.grade}`);
 const FREQUENCY_PAGE_SIZE = 1000;
 
 const loadSavedFrequencyHistory = async () => {
@@ -412,9 +443,23 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
   const [frequencyImportProgress, setFrequencyImportProgress] = useState({ current: 0, total: 0 });
   const [frequencyPendingComponents, setFrequencyPendingComponents] = useState<FrequencyRecoveryComponent[]>([]);
   const [frequencyRecoveryComponents, setFrequencyRecoveryComponents] = useState<FrequencyRecoveryComponent[]>([]);
-  const [recoverySelectedStudentKeys, setRecoverySelectedStudentKeys] = useState<string[]>([]);
-  const [recoverySelectedSubjects, setRecoverySelectedSubjects] = useState<string[]>([]);
-  const [recoveryExamDates, setRecoveryExamDates] = useState<Record<string, string>>({});
+  const [recoveryExamEntries, setRecoveryExamEntries] = useState<RecoveryExamEntry[]>([]);
+  const [recoveryCustomSubjects, setRecoveryCustomSubjects] = useState<string[]>([]);
+  const [recoveryAddingSubjectEntryId, setRecoveryAddingSubjectEntryId] = useState<string | null>(null);
+  const [recoveryNewSubject, setRecoveryNewSubject] = useState('');
+  const [recoveryStudentSearchByEntry, setRecoveryStudentSearchByEntry] = useState<Record<string, string>>({});
+  const [recoveryGradeNames, setRecoveryGradeNames] = useState<Record<string, string>>({});
+  const [recoveryRelationTitle, setRecoveryRelationTitle] = useState('');
+  const [recoverySavedRelations, setRecoverySavedRelations] = useState<SavedRecoveryRelation[]>([]);
+  const [recoveryCurrentRelationId, setRecoveryCurrentRelationId] = useState<string | null>(null);
+  const [recoverySelectedSavedRelationIds, setRecoverySelectedSavedRelationIds] = useState<string[]>([]);
+  const [recoverySavedGradeOpen, setRecoverySavedGradeOpen] = useState<string | null>(null);
+  const [recoverySavedSearch, setRecoverySavedSearch] = useState('');
+  const [recoveryPrintRelations, setRecoveryPrintRelations] = useState<SavedRecoveryRelation[]>([]);
+  const [recoveryRelationsLoading, setRecoveryRelationsLoading] = useState(false);
+  const [recoveryRelationsSaving, setRecoveryRelationsSaving] = useState(false);
+  const [recoveryRelationsError, setRecoveryRelationsError] = useState('');
+  const [recoveryRelationsMessage, setRecoveryRelationsMessage] = useState('');
   const [recoveryReportReady, setRecoveryReportReady] = useState(false);
 
   // ── Diário State ────────────────────────────────────────────────────────────
@@ -470,6 +515,188 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
 
   useEffect(() => {
     let active = true;
+    const loadSavedRecoveryRelations = async () => {
+      setRecoveryRelationsLoading(true);
+      setRecoveryRelationsError('');
+      if (!active) return;
+      const [{ data: authData }, currentResult, legacyResult] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase
+          .from('recovery_exam_relations')
+          .select('id, title, entries, grade_names, created_at, updated_at')
+          .order('updated_at', { ascending: false }),
+        supabase
+          .from('user_report_preferences')
+          .select('preferences, updated_at')
+          .eq('report_key', 'recovery-exam-relations')
+          .order('updated_at', { ascending: false }),
+      ]);
+      if (!active) return;
+      const { data, error } = currentResult;
+      const legacyRelations: SavedRecoveryRelation[] = !legacyResult.error
+        ? (legacyResult.data || []).flatMap(row => {
+            const preferences = row.preferences as Record<string, unknown> | null;
+            if (!preferences || !Array.isArray(preferences.relations)) return [];
+            return preferences.relations.flatMap((rawRelation: unknown) => {
+              if (!rawRelation || typeof rawRelation !== 'object' || Array.isArray(rawRelation)) return [];
+              const relation = rawRelation as Record<string, unknown>;
+              if (typeof relation.id !== 'string'
+                || typeof relation.title !== 'string'
+                || !Array.isArray(relation.entries)) return [];
+              const entries = relation.entries.flatMap((rawEntry: unknown) => {
+                if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return [];
+                const entry = rawEntry as Record<string, unknown>;
+                if (typeof entry.id !== 'string'
+                  || typeof entry.grade !== 'string'
+                  || typeof entry.subject !== 'string'
+                  || typeof entry.teacher !== 'string'
+                  || typeof entry.examDate !== 'string'
+                  || !Array.isArray(entry.studentIds)) return [];
+                if (!entry.studentIds.every((studentId): studentId is string => typeof studentId === 'string')) return [];
+                return [{
+                  id: entry.id,
+                  grade: entry.grade,
+                  subject: entry.subject,
+                  teacher: entry.teacher,
+                  examDate: entry.examDate,
+                  studentIds: entry.studentIds,
+                }];
+              });
+              if (entries.length === 0) return [];
+              const fallbackDate = typeof row.updated_at === 'string'
+                ? row.updated_at
+                : new Date().toISOString();
+              const gradeNames = relation.gradeNames
+                && typeof relation.gradeNames === 'object'
+                && !Array.isArray(relation.gradeNames)
+                ? relation.gradeNames as Record<string, string>
+                : {};
+              return [{
+                id: relation.id,
+                title: relation.title,
+                entries,
+                gradeNames,
+                createdAt: typeof relation.createdAt === 'string' ? relation.createdAt : fallbackDate,
+                updatedAt: typeof relation.updatedAt === 'string' ? relation.updatedAt : fallbackDate,
+              }];
+            });
+          })
+        : [];
+
+      if (legacyRelations.length > 0 && authData.user) {
+        await supabase
+          .from('recovery_exam_relations')
+          .upsert(
+            legacyRelations.map(relation => ({
+              id: relation.id,
+              title: relation.title,
+              entries: relation.entries,
+              grade_names: relation.gradeNames,
+              created_by: authData.user?.id,
+              created_at: relation.createdAt,
+              updated_at: relation.updatedAt,
+            })),
+            { onConflict: 'id' },
+          );
+      }
+
+      if (error) {
+        if (legacyRelations.length > 0) {
+          setRecoverySavedRelations(previous => {
+            const merged = new Map(previous.map(relation => [relation.id, relation]));
+            legacyRelations.forEach(relation => merged.set(relation.id, relation));
+            return [...merged.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          });
+          setRecoveryRelationsLoading(false);
+          return;
+        }
+        setRecoveryRelationsError(`Não foi possível carregar as relações salvas. Execute supabase_recovery_exam_relations_migration.sql no Supabase. Detalhe: ${error.message}`);
+        setRecoveryRelationsLoading(false);
+        return;
+      }
+
+      const savedRelations = ((data || []) as Array<{
+        id: string;
+        title: string;
+        entries: unknown;
+        grade_names: unknown;
+        created_at: string;
+        updated_at: string;
+      }>).flatMap(record => {
+        if (!Array.isArray(record.entries)) return [];
+        const entries = record.entries.flatMap((rawEntry: unknown) => {
+          if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return [];
+          const entry = rawEntry as Record<string, unknown>;
+          const studentIds = Array.isArray(entry.studentIds)
+            ? entry.studentIds.filter((studentId): studentId is string => typeof studentId === 'string')
+            : [];
+          const id = typeof entry.id === 'string' && entry.id.trim()
+            ? entry.id
+            : crypto.randomUUID();
+          const grade = typeof entry.grade === 'string' ? entry.grade : '';
+          const subject = typeof entry.subject === 'string' ? entry.subject : '';
+          if (!grade && !subject && studentIds.length === 0) return [];
+          return [{
+            id,
+            grade,
+            subject,
+            teacher: typeof entry.teacher === 'string' ? entry.teacher : '',
+            examDate: typeof entry.examDate === 'string' ? entry.examDate : '',
+            studentIds,
+          }];
+        });
+        if (entries.length === 0) return [];
+        const gradeNames = Object.fromEntries(
+          record.grade_names
+            && typeof record.grade_names === 'object'
+            && !Array.isArray(record.grade_names)
+            ? Object.entries(record.grade_names as Record<string, unknown>)
+              .filter(([, name]) => typeof name === 'string')
+              .map(([grade, name]) => [grade, name as string])
+            : [],
+        );
+        const fallbackDate = record.updated_at || record.created_at || new Date().toISOString();
+        const relation = {
+          id: record.id,
+          title: record.title?.trim() || 'Relação de recuperação',
+          entries,
+          gradeNames,
+          createdAt: record.created_at || fallbackDate,
+          updatedAt: record.updated_at || fallbackDate,
+        };
+        return [relation];
+      });
+      const mergedRelations = new Map(savedRelations.map(relation => [relation.id, relation]));
+      legacyRelations.forEach(relation => {
+        if (!mergedRelations.has(relation.id)) mergedRelations.set(relation.id, relation);
+      });
+      setRecoverySavedRelations(
+        [...mergedRelations.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+      );
+      setRecoveryRelationsLoading(false);
+    };
+
+    void loadSavedRecoveryRelations();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (recoveryPrintRelations.length === 0) return undefined;
+
+    document.body.classList.add('recovery-relations-batch-print');
+    const timer = window.setTimeout(() => window.print(), 100);
+    const finishPrint = () => setRecoveryPrintRelations([]);
+    window.addEventListener('afterprint', finishPrint, { once: true });
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('afterprint', finishPrint);
+      document.body.classList.remove('recovery-relations-batch-print');
+    };
+  }, [recoveryPrintRelations]);
+
+  useEffect(() => {
+    let active = true;
     const loadLatestFrequencyImport = async () => {
       setFrequencyHistoryLoading(true);
       let allBatches: FrequencyImportBatch[];
@@ -517,6 +744,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       } else {
         setFrequencyRecoveryComponents(((componentRecords || []) as FrequencyStoredComponent[]).map(record => ({
           studentId: record.student_id,
+          matricula: record.enrollment_id,
           enrollmentId: record.enrollment_id,
           nomeAluno: record.student_name,
           grade: record.grade,
@@ -888,6 +1116,31 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
       .sort((a, b) => a.studentName.localeCompare(b.studentName, 'pt-BR', { sensitivity: 'base' })),
   [allFrequencyRows, frequencyThreshold]);
 
+  useEffect(() => {
+    let active = true;
+    const loadCustomSubjects = async () => {
+      const { data } = await supabase.auth.getUser();
+      const userId = data.user?.id;
+      if (!active) return;
+      try {
+        const stored = localStorage.getItem(`ceti-recovery-custom-subjects-${userId || 'anonymous'}`);
+        const subjects = stored ? JSON.parse(stored) : [];
+        if (Array.isArray(subjects)) {
+          setRecoveryCustomSubjects(
+            [...new Set(subjects.filter((subject): subject is string =>
+              typeof subject === 'string' && subject.trim().length > 0
+            ).map(subject => subject.trim()))]
+              .sort((a, b) => a.localeCompare(b, 'pt-BR')),
+          );
+        }
+      } catch {
+        setRecoveryCustomSubjects([]);
+      }
+    };
+    void loadCustomSubjects();
+    return () => { active = false; };
+  }, []);
+
   const latestRecoveryComponents = useMemo(() => {
     const latestByStudentSubject = new Map<string, FrequencyRecoveryComponent>();
     [...frequencyRecoveryComponents]
@@ -900,77 +1153,332 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
     return [...latestByStudentSubject.values()];
   }, [frequencyRecoveryComponents]);
 
-  const reportAvailableComponents = useMemo(() => {
-    const search = normalizeText(frequencySearch);
-    return latestRecoveryComponents.filter(row =>
-      (frequencyGrade === 'ALL' || row.grade === frequencyGrade)
-      && (!search || normalizeText(row.nomeAluno).includes(search) || normalizeText(row.matricula).includes(search))
-    );
-  }, [latestRecoveryComponents, frequencyGrade, frequencySearch]);
-
   const recoverySubjects = useMemo(() =>
-    [...new Set(reportAvailableComponents.map(row => row.componente).filter(Boolean))]
+    [...new Set([
+      ...latestRecoveryComponents.map(row => row.componente).filter(Boolean),
+      ...recoverySavedRelations.flatMap(relation => relation.entries.map(entry => entry.subject.trim()).filter(Boolean)),
+      ...recoveryCustomSubjects,
+    ])]
       .sort((a, b) => a.localeCompare(b, 'pt-BR')),
-  [reportAvailableComponents]);
+  [latestRecoveryComponents, recoverySavedRelations, recoveryCustomSubjects]);
 
-  const recoveryStudents = useMemo(() => {
-    const students = new Map<string, { key: string; name: string; enrollmentId: string; grade: string }>();
-    reportAvailableComponents.forEach(row => {
-      const key = getRecoveryStudentKey(row);
-      if (!students.has(key)) {
-        students.set(key, {
-          key,
-          name: row.nomeAluno,
-          enrollmentId: row.enrollmentId,
-          grade: row.grade,
-        });
-      }
+  const recoveryStudentGrades = useMemo(() =>
+    [...new Set(allStudents.map(student => student.grade.trim() || 'Sem turma'))]
+      .sort((a, b) => a.localeCompare(b, 'pt-BR')),
+  [allStudents]);
+
+  const addRecoveryExamEntry = () => {
+    setRecoveryReportReady(false);
+    setRecoveryExamEntries(previous => [...previous, {
+      id: crypto.randomUUID(),
+      grade: '',
+      subject: '',
+      teacher: '',
+      examDate: '',
+      studentIds: [],
+    }]);
+  };
+
+  const updateRecoveryExamEntry = (entryId: string, updates: Partial<RecoveryExamEntry>) => {
+    setRecoveryReportReady(false);
+    setRecoveryExamEntries(previous => previous.map(entry =>
+      entry.id === entryId ? { ...entry, ...updates } : entry
+    ));
+  };
+
+  const addRecoveryCustomSubject = (entryId: string) => {
+    const subject = recoveryNewSubject.trim();
+    if (!subject) return;
+
+    setRecoveryCustomSubjects(previous => {
+      const next = [...new Set([
+        ...previous,
+        subject,
+      ].filter(item => item.trim()))]
+        .filter((item, index, subjects) =>
+          subjects.findIndex(candidate => normalizeText(candidate) === normalizeText(item)) === index,
+        )
+        .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+      void supabase.auth.getUser().then(({ data }) => {
+        const userId = data.user?.id || 'anonymous';
+        localStorage.setItem(`ceti-recovery-custom-subjects-${userId}`, JSON.stringify(next));
+      });
+
+      return next;
     });
-    return [...students.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [reportAvailableComponents]);
+    updateRecoveryExamEntry(entryId, { subject });
+    setRecoveryAddingSubjectEntryId(null);
+    setRecoveryNewSubject('');
+  };
 
-  const recoveryReportRows = useMemo(() => reportAvailableComponents
-    .filter(row => {
-      const studentKey = getRecoveryStudentKey(row);
-      return recoverySelectedStudentKeys.includes(studentKey)
-        && recoverySelectedSubjects.includes(row.componente)
-        && Boolean(recoveryExamDates[row.componente]);
-    })
-    .map(row => ({ ...row, examDate: recoveryExamDates[row.componente] }))
-    .sort((a, b) =>
-      a.componente.localeCompare(b.componente, 'pt-BR')
-      || a.examDate.localeCompare(b.examDate)
-      || a.nomeAluno.localeCompare(b.nomeAluno, 'pt-BR')
-    ), [reportAvailableComponents, recoverySelectedStudentKeys, recoverySelectedSubjects, recoveryExamDates]);
+  const persistRecoveryRelation = async (relation: SavedRecoveryRelation) => {
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData.user) {
+      setRecoveryRelationsError(`Não foi possível identificar o usuário para salvar a relação${authError ? `: ${authError.message}` : '.'}`);
+      return false;
+    }
 
-  const recoveryReportStudents = useMemo(() => {
-    const students = new Map<string, {
-      studentId: string | null;
+    const { error } = await supabase.from('recovery_exam_relations').upsert({
+      id: relation.id,
+      title: relation.title,
+      entries: relation.entries,
+      grade_names: relation.gradeNames,
+      created_by: authData.user.id,
+      created_at: relation.createdAt,
+      updated_at: relation.updatedAt,
+    }, { onConflict: 'id' });
+    if (error) {
+      setRecoveryRelationsError(`Não foi possível salvar a relação no banco de dados. Execute supabase_recovery_exam_relations_migration.sql no Supabase. Detalhe: ${error.message}`);
+      return false;
+    }
+
+    setRecoverySavedRelations(previous => [
+      relation,
+      ...previous.filter(item => item.id !== relation.id),
+    ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+    setRecoveryRelationsError('');
+    return true;
+  };
+
+  const handleSaveRecoveryRelation = async (saveAsNew = false) => {
+    const title = recoveryRelationTitle.trim();
+    if (!title) {
+      setRecoveryRelationsMessage('');
+      setRecoveryRelationsError('Informe um nome para esta relação antes de salvar.');
+      return;
+    }
+    if (!recoveryExamEntriesComplete) {
+      setRecoveryRelationsMessage('');
+      setRecoveryRelationsError('Complete todas as provas e selecione ao menos um aluno em cada uma antes de salvar.');
+      return;
+    }
+
+    setRecoveryRelationsSaving(true);
+    setRecoveryRelationsError('');
+    setRecoveryRelationsMessage('');
+    const now = new Date().toISOString();
+    const existing = !saveAsNew
+      ? recoverySavedRelations.find(relation => relation.id === recoveryCurrentRelationId)
+      : undefined;
+    const savedRelation: SavedRecoveryRelation = {
+      id: existing?.id || crypto.randomUUID(),
+      title,
+      entries: recoveryExamEntries,
+      gradeNames: recoveryGradeNames,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    if (await persistRecoveryRelation(savedRelation)) {
+      setRecoveryCurrentRelationId(savedRelation.id);
+      setRecoveryRelationsMessage(`Relação “${title}” salva. Você poderá abri-la e continuar editando depois.`);
+    }
+    setRecoveryRelationsSaving(false);
+  };
+
+  const handleOpenSavedRecoveryRelation = (relation: SavedRecoveryRelation) => {
+    setRecoveryCurrentRelationId(relation.id);
+    setRecoveryRelationTitle(relation.title);
+    setRecoveryExamEntries(relation.entries);
+    setRecoveryGradeNames(relation.gradeNames || {});
+    setRecoveryStudentSearchByEntry({});
+    setRecoveryReportReady(false);
+    setRecoveryRelationsError('');
+    setRecoveryRelationsMessage(`Relação “${relation.title}” aberta para edição.`);
+  };
+
+  const handlePrintSavedRecoveryRelations = (relations: SavedRecoveryRelation[]) => {
+    if (relations.length === 0) return;
+    setRecoveryReportReady(false);
+    setRecoveryPrintRelations(relations);
+  };
+
+  const handleDeleteSavedRecoveryRelation = async (relation: SavedRecoveryRelation) => {
+    if (!window.confirm(`Excluir a relação salva “${relation.title}”?`)) return;
+    setRecoveryRelationsSaving(true);
+    setRecoveryRelationsError('');
+    setRecoveryRelationsMessage('');
+    const { error } = await supabase
+      .from('recovery_exam_relations')
+      .delete()
+      .eq('id', relation.id);
+    if (error) {
+      setRecoveryRelationsError(`Não foi possível excluir a relação do banco de dados. Detalhe: ${error.message}`);
+    } else {
+      setRecoverySavedRelations(previous => previous.filter(item => item.id !== relation.id));
+      if (recoveryCurrentRelationId === relation.id) setRecoveryCurrentRelationId(null);
+      setRecoverySelectedSavedRelationIds(previous => previous.filter(id => id !== relation.id));
+      setRecoveryRelationsMessage(`Relação “${relation.title}” excluída.`);
+    }
+    setRecoveryRelationsSaving(false);
+  };
+
+  const recoverySavedRelationsByGrade = useMemo(() => {
+    const groups = new Map<string, SavedRecoveryGradeGroup>();
+    recoverySavedRelations.forEach(relation => {
+      const entriesByGrade = new Map<string, RecoveryExamEntry[]>();
+      relation.entries.forEach(entry => {
+        const grade = entry.grade.trim() || 'Sem turma';
+        entriesByGrade.set(grade, [...(entriesByGrade.get(grade) || []), entry]);
+      });
+
+      entriesByGrade.forEach((entries, grade) => {
+        const group = groups.get(grade) || {
+          grade,
+          displayGrade: relation.gradeNames[grade]?.trim() || grade,
+          relations: [],
+          relationCount: 0,
+          examCount: 0,
+        };
+        group.relations.push({
+          relation,
+          entries,
+          studentCount: new Set(entries.flatMap(entry => entry.studentIds)).size,
+        });
+        group.relationCount += 1;
+        group.examCount += entries.length;
+        groups.set(grade, group);
+      });
+    });
+
+    return [...groups.values()]
+      .map(group => ({
+        ...group,
+        relations: group.relations.sort((a, b) => b.relation.updatedAt.localeCompare(a.relation.updatedAt)),
+      }))
+      .sort((a, b) => a.displayGrade.localeCompare(b.displayGrade, 'pt-BR'));
+  }, [recoverySavedRelations]);
+
+  const visibleRecoverySavedGrades = useMemo(() => {
+    const search = normalizeText(recoverySavedSearch);
+    if (!search) return recoverySavedRelationsByGrade;
+
+    return recoverySavedRelationsByGrade.flatMap(group => {
+      const gradeMatches = normalizeText(group.displayGrade).includes(search);
+      const relations = group.relations.filter(({ relation, entries }) => {
+        const relationContent = [
+          relation.title,
+          ...entries.flatMap(entry => [entry.subject, entry.teacher, entry.examDate]),
+          ...entries.flatMap(entry => allStudents
+            .filter(student => entry.studentIds.includes(student.id))
+            .flatMap(student => [student.full_name, student.enrollment_id])),
+        ];
+        return gradeMatches || relationContent.some(value => normalizeText(value).includes(search));
+      });
+      if (relations.length === 0) return [];
+      return [{
+        ...group,
+        relations,
+        relationCount: relations.length,
+        examCount: relations.reduce((count, item) => count + item.entries.length, 0),
+      }];
+    });
+  }, [allStudents, recoverySavedRelationsByGrade, recoverySavedSearch]);
+
+  const recoveryReportRows = useMemo(() => {
+    const rows: Array<{
+      studentId: string;
       enrollmentId: string;
+      matricula: string;
       nomeAluno: string;
       grade: string;
-      subjects: Array<{ name: string; examDate: string }>;
+      componente: string;
+      examDate: string;
+      teacher: string;
+    }> = [];
+    recoveryExamEntries.forEach(entry => {
+      const subject = entry.subject.trim();
+      const teacher = entry.teacher.trim();
+      const grade = entry.grade.trim() || 'Sem turma';
+      if (!subject || !teacher || !entry.examDate || entry.studentIds.length === 0) return;
+      const gradeName = recoveryGradeNames[grade]?.trim() || grade;
+      allStudents
+        .filter(student =>
+          entry.studentIds.includes(student.id)
+          && (student.grade.trim() || 'Sem turma') === grade
+        )
+        .forEach(student => rows.push({
+          studentId: student.id,
+          enrollmentId: student.enrollment_id,
+          matricula: student.enrollment_id,
+          nomeAluno: student.full_name,
+          grade: gradeName,
+          componente: subject,
+          examDate: entry.examDate,
+          teacher,
+        }));
+    });
+    return rows.sort((a, b) =>
+      a.grade.localeCompare(b.grade, 'pt-BR')
+      || a.componente.localeCompare(b.componente, 'pt-BR')
+      || a.examDate.localeCompare(b.examDate)
+      || a.nomeAluno.localeCompare(b.nomeAluno, 'pt-BR')
+    );
+  }, [
+    allStudents,
+    recoveryExamEntries,
+    recoveryGradeNames,
+  ]);
+
+  const recoveryExamEntriesComplete = recoveryExamEntries.length > 0
+    && recoveryExamEntries.every(entry =>
+      Boolean(entry.grade)
+      && Boolean(entry.subject.trim())
+      && Boolean(entry.teacher.trim())
+      && Boolean(entry.examDate)
+      && entry.studentIds.length > 0
+    );
+
+  const recoveryReportStudents = useMemo(() => {
+    return [...new Set(recoveryReportRows.map(row => row.studentId))];
+  }, [recoveryReportRows]);
+
+  const recoveryReportGroups = useMemo(() => {
+    const groups = new Map<string, {
+      grade: string;
+      rows: Array<{
+        studentId: string;
+        enrollmentId: string;
+        name: string;
+        subject: string;
+        teacher: string;
+        examDate: string;
+      }>;
     }>();
 
     recoveryReportRows.forEach(row => {
-      const key = getRecoveryStudentKey(row);
-      const student = students.get(key) || {
+      const gradeName = row.grade.trim() || 'Sem turma';
+      const group = groups.get(gradeName) || { grade: gradeName, rows: [] };
+      const reportRow = {
         studentId: row.studentId,
         enrollmentId: row.matricula,
-        nomeAluno: row.nomeAluno,
-        grade: row.grade,
-        subjects: [],
+        name: row.nomeAluno,
+        subject: row.componente,
+        teacher: row.teacher,
+        examDate: row.examDate,
       };
-      student.subjects.push({ name: row.componente, examDate: row.examDate });
-      students.set(key, student);
+      const duplicate = group.rows.some(existing =>
+        existing.studentId === reportRow.studentId
+        && normalizeText(existing.subject) === normalizeText(reportRow.subject)
+        && normalizeText(existing.teacher) === normalizeText(reportRow.teacher)
+        && existing.examDate === reportRow.examDate
+      );
+      if (!duplicate) {
+        group.rows.push(reportRow);
+      }
+      groups.set(gradeName, group);
     });
 
-    return [...students.values()]
-      .map(student => ({
-        ...student,
-        subjects: student.subjects.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+    return [...groups.values()]
+      .map(group => ({
+        ...group,
+        rows: group.rows.sort((a, b) =>
+          a.name.localeCompare(b.name, 'pt-BR')
+          || a.subject.localeCompare(b.subject, 'pt-BR')
+          || a.examDate.localeCompare(b.examDate)
+        ),
       }))
-      .sort((a, b) => a.nomeAluno.localeCompare(b.nomeAluno, 'pt-BR'));
+      .sort((a, b) => a.grade.localeCompare(b.grade, 'pt-BR'));
   }, [recoveryReportRows]);
 
   // ── Filtered Data (Planilha) ─────────────────────────────────────────────────
@@ -1338,6 +1846,7 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
         if (!componentError) {
           setFrequencyRecoveryComponents(((componentRecords || []) as FrequencyStoredComponent[]).map(record => ({
             studentId: record.student_id,
+            matricula: record.enrollment_id,
             enrollmentId: record.enrollment_id,
             nomeAluno: record.student_name,
             grade: record.grade,
@@ -3186,146 +3695,707 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
             )}
           </section>
 
-          <section className="rounded-2xl border border-indigo-200 bg-white shadow-sm dark:border-indigo-900/50 dark:bg-zinc-800 print:hidden">
-            <div className="border-b border-indigo-100 bg-indigo-50 px-5 py-4 dark:border-indigo-900/50 dark:bg-indigo-950/30">
-              <p className="text-[10px] font-black uppercase tracking-[0.18em] text-indigo-700 dark:text-indigo-300">Relatório de recuperação</p>
-              <h4 className="mt-1 text-lg font-extrabold text-gray-900 dark:text-white">Selecionar alunos, matérias e datas das provas</h4>
-              <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
-                Os dados das matérias são carregados dos boletins salvos. Importe e salve os boletins para atualizar a lista.
+          <section className="overflow-hidden rounded-2xl border border-indigo-200 bg-white text-gray-900 shadow-sm dark:border-indigo-800 dark:bg-zinc-900 dark:text-gray-100 print:hidden">
+            <header className="border-b border-indigo-200 bg-indigo-50 px-5 py-5 dark:border-indigo-900 dark:bg-indigo-950">
+              <p className="text-[10px] font-black uppercase tracking-[0.18em] text-indigo-800 dark:text-indigo-200">Relatório de recuperação</p>
+              <h4 className="mt-1 text-xl font-black text-gray-950 dark:text-white">Monte a relação por turma</h4>
+              <p className="mt-1 max-w-3xl text-sm text-gray-700 dark:text-indigo-100">
+                Cada prova tem sua própria turma, matéria, professor, data e lista de alunos. A lista usa somente alunos cadastrados no sistema.
               </p>
-            </div>
+            </header>
 
-            {recoveryStudents.length === 0 ? (
-              <p className="px-5 py-6 text-sm font-semibold text-gray-500 dark:text-gray-400">
-                {frequencyHistoryLoading
-                  ? 'Carregando matérias dos boletins salvos...'
-                  : 'Nenhuma matéria salva encontrada. Importe um PDF SIGEduc e salve o boletim para começar.'}
-              </p>
-            ) : (
-              <div className="grid gap-5 p-5 xl:grid-cols-2">
-                <div>
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <h5 className="text-sm font-extrabold text-gray-800 dark:text-gray-100">1. Escolha os alunos</h5>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setRecoverySelectedStudentKeys(recoveryStudents.map(student => student.key))}
-                        className="text-xs font-bold text-indigo-700 hover:underline dark:text-indigo-300"
-                      >
-                        Selecionar todos
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRecoverySelectedStudentKeys([])}
-                        className="text-xs font-bold text-gray-500 hover:underline dark:text-gray-400"
-                      >
-                        Limpar
-                      </button>
-                    </div>
-                  </div>
-                  <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-gray-200 p-2 dark:border-zinc-700">
-                    {recoveryStudents.map(student => {
-                      const selected = recoverySelectedStudentKeys.includes(student.key);
-                      return (
-                        <label key={student.key} className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 ${selected ? 'bg-indigo-50 dark:bg-indigo-950/40' : 'hover:bg-gray-50 dark:hover:bg-zinc-700/50'}`}>
-                          <input
-                            type="checkbox"
-                            checked={selected}
-                            onChange={event => setRecoverySelectedStudentKeys(previous =>
-                              event.target.checked
-                                ? [...previous, student.key]
-                                : previous.filter(key => key !== student.key)
-                            )}
-                            className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-bold text-gray-800 dark:text-gray-100">{student.name}</span>
-                            <span className="block truncate text-[10px] text-gray-500 dark:text-gray-400">
-                              {student.grade || 'Sem turma'} · {student.enrollmentId || 'Sem matrícula'}
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-1 text-right text-[10px] font-semibold text-gray-500">
-                    {recoverySelectedStudentKeys.filter(key => recoveryStudents.some(student => student.key === key)).length} selecionado(s)
-                  </p>
+            <div className="grid gap-4 border-b border-gray-200 bg-gray-50 p-4 dark:border-zinc-700 dark:bg-zinc-900 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+              <div className="rounded-xl border-2 border-gray-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950">
+                <h5 className="font-extrabold text-gray-950 dark:text-white">Salvar para continuar depois</h5>
+                <p className="mt-1 text-xs text-gray-700 dark:text-gray-300">
+                  Relações salvas no banco ficam disponíveis para os administradores autorizados em qualquer dispositivo.
+                </p>
+                <label className="mt-3 block text-xs font-bold text-gray-800 dark:text-gray-100">
+                  Nome da relação
+                  <input
+                    type="text"
+                    value={recoveryRelationTitle}
+                    onChange={event => {
+                      setRecoveryRelationTitle(event.target.value);
+                      setRecoveryRelationsError('');
+                      setRecoveryRelationsMessage('');
+                    }}
+                    placeholder="Ex.: Recuperação final — 1º trimestre"
+                    className="mt-1 block w-full rounded-xl border-2 border-gray-300 bg-white px-3 py-3 text-sm font-medium text-gray-950 outline-none placeholder:text-gray-500 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:placeholder:text-gray-400 dark:focus:ring-indigo-900"
+                  />
+                </label>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveRecoveryRelation()}
+                    disabled={recoveryRelationsSaving || !recoveryRelationTitle.trim() || !recoveryExamEntriesComplete}
+                    className="inline-flex items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2.5 text-xs font-black text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:bg-gray-400 dark:disabled:bg-zinc-700"
+                  >
+                    <span className="material-symbols-outlined text-base">{recoveryRelationsSaving ? 'sync' : 'save'}</span>
+                    {recoveryRelationsSaving ? 'Salvando...' : recoveryCurrentRelationId ? 'Atualizar relação salva' : 'Salvar relação'}
+                  </button>
+                  {recoveryCurrentRelationId && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveRecoveryRelation(true)}
+                      disabled={recoveryRelationsSaving || !recoveryRelationTitle.trim() || !recoveryExamEntriesComplete}
+                      className="rounded-lg border-2 border-indigo-300 bg-white px-4 py-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-200 dark:hover:bg-indigo-950"
+                    >
+                      Salvar como nova
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (recoveryExamEntries.length > 0 && !window.confirm('Iniciar uma relação nova? As alterações não salvas desta relação serão descartadas.')) return;
+                      setRecoveryCurrentRelationId(null);
+                      setRecoveryRelationTitle('');
+                      setRecoveryExamEntries([]);
+                      setRecoveryGradeNames({});
+                      setRecoveryStudentSearchByEntry({});
+                      setRecoveryReportReady(false);
+                      setRecoveryRelationsError('');
+                      setRecoveryRelationsMessage('');
+                    }}
+                    disabled={recoveryRelationsSaving}
+                    className="rounded-lg border-2 border-gray-300 bg-white px-4 py-2.5 text-xs font-bold text-gray-800 hover:bg-gray-100 disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-900 dark:text-gray-100 dark:hover:bg-zinc-800"
+                  >
+                    Nova relação
+                  </button>
                 </div>
+                {recoveryRelationsError && (
+                  <p role="alert" className="mt-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+                    {recoveryRelationsError}
+                  </p>
+                )}
+                {recoveryRelationsMessage && (
+                  <p role="status" className="mt-3 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
+                    {recoveryRelationsMessage}
+                  </p>
+                )}
+              </div>
 
-                <div>
-                  <h5 className="mb-2 text-sm font-extrabold text-gray-800 dark:text-gray-100">2. Escolha as matérias e a data de cada prova</h5>
-                  {recoverySubjects.length === 0 ? (
-                    <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
-                      Não há matérias nos boletins para os filtros atuais.
-                    </p>
-                  ) : (
-                    <div className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-gray-200 p-3 dark:border-zinc-700">
-                      {recoverySubjects.map(subject => {
-                        const selected = recoverySelectedSubjects.includes(subject);
-                        return (
-                          <div key={subject} className={`rounded-xl border p-3 ${selected ? 'border-indigo-200 bg-indigo-50/70 dark:border-indigo-800 dark:bg-indigo-950/30' : 'border-gray-100 dark:border-zinc-700'}`}>
-                            <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-gray-800 dark:text-gray-100">
-                              <input
-                                type="checkbox"
-                                checked={selected}
-                                onChange={event => setRecoverySelectedSubjects(previous =>
-                                  event.target.checked
-                                    ? [...previous, subject]
-                                    : previous.filter(item => item !== subject)
-                                )}
-                                className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                              />
-                              {subject}
-                            </label>
-                            {selected && (
-                              <label className="mt-2 flex items-center gap-2 pl-6 text-xs font-semibold text-gray-600 dark:text-gray-300">
-                                Data da prova
-                                <input
-                                  type="date"
-                                  value={recoveryExamDates[subject] || ''}
-                                  onChange={event => setRecoveryExamDates(previous => ({ ...previous, [subject]: event.target.value }))}
-                                  className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-zinc-600 dark:bg-zinc-900 dark:text-gray-100"
-                                />
-                              </label>
-                            )}
-                          </div>
-                        );
-                      })}
+              <div className="rounded-xl border-2 border-gray-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h5 className="font-extrabold text-gray-950 dark:text-white">Registros por turma</h5>
+                    <span className="rounded-full bg-indigo-100 px-2.5 py-1 text-xs font-black text-indigo-900 dark:bg-indigo-950 dark:text-indigo-100">
+                      {visibleRecoverySavedGrades.length} de {recoverySavedRelationsByGrade.length} turmas
+                    </span>
+                  </div>
+                  {recoverySavedRelations.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={recoveryPrintRelations.length > 0}
+                        onClick={() => setRecoverySelectedSavedRelationIds(previous =>
+                          recoverySavedRelations.every(relation => previous.includes(relation.id))
+                            ? []
+                            : recoverySavedRelations.map(relation => relation.id)
+                        )}
+                        className="rounded-lg border border-indigo-300 bg-white px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-200 dark:hover:bg-indigo-950"
+                      >
+                        {recoverySavedRelations.every(relation => recoverySelectedSavedRelationIds.includes(relation.id))
+                          ? 'Desmarcar todas'
+                          : 'Selecionar todas'}
+                      </button>
+                      {recoverySelectedSavedRelationIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={recoveryPrintRelations.length > 0}
+                          onClick={() => handlePrintSavedRecoveryRelations(recoverySavedRelations.filter(relation =>
+                            recoverySelectedSavedRelationIds.includes(relation.id)
+                          ))}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-black text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-gray-400 dark:disabled:bg-zinc-700"
+                        >
+                          <span className="material-symbols-outlined text-base">print</span>
+                          Imprimir selecionadas ({recoverySavedRelations.filter(relation => recoverySelectedSavedRelationIds.includes(relation.id)).length})
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
+                {!recoveryRelationsLoading && recoverySavedRelations.length > 0 && (
+                  <label className="relative mt-3 block">
+                    <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-lg text-gray-500 dark:text-gray-400">search</span>
+                    <input
+                      type="search"
+                      value={recoverySavedSearch}
+                      onChange={event => {
+                        setRecoverySavedSearch(event.target.value);
+                        if (event.target.value.trim()) setRecoverySavedGradeOpen(null);
+                      }}
+                      placeholder="Buscar turma, relação, matéria, professor ou aluno"
+                      aria-label="Buscar nos registros salvos"
+                      className="block w-full rounded-xl border-2 border-gray-300 bg-white py-3 pl-10 pr-10 text-sm font-medium text-gray-950 outline-none placeholder:text-gray-500 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:placeholder:text-gray-400 dark:focus:ring-indigo-900"
+                    />
+                    {recoverySavedSearch && (
+                      <button
+                        type="button"
+                        aria-label="Limpar busca"
+                        onClick={() => setRecoverySavedSearch('')}
+                        className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800"
+                      >
+                        close
+                      </button>
+                    )}
+                  </label>
+                )}
+                {recoveryRelationsLoading ? (
+                  <p className="mt-3 text-sm text-gray-700 dark:text-gray-300">Carregando registros...</p>
+                ) : recoverySavedRelations.length === 0 ? (
+                  <p className="mt-3 text-sm text-gray-700 dark:text-gray-300">As turmas com relações salvas aparecerão aqui.</p>
+                ) : visibleRecoverySavedGrades.length === 0 ? (
+                  <p className="mt-3 rounded-lg bg-gray-50 px-3 py-5 text-center text-sm font-semibold text-gray-700 dark:bg-zinc-900 dark:text-gray-300">
+                    Nenhum registro corresponde à busca.
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {visibleRecoverySavedGrades.map(group => {
+                      const expanded = Boolean(recoverySavedSearch.trim()) || recoverySavedGradeOpen === group.grade;
+                      const groupRelationIds = group.relations.map(item => item.relation.id);
+                      const selectedInGroup = groupRelationIds.filter(id => recoverySelectedSavedRelationIds.includes(id)).length;
+                      const allGroupRelationsSelected = selectedInGroup === groupRelationIds.length;
+                      return (
+                        <section key={group.grade} className="overflow-hidden rounded-xl border-2 border-gray-200 dark:border-zinc-700">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            disabled={Boolean(recoverySavedSearch.trim())}
+                            onClick={() => setRecoverySavedGradeOpen(expanded ? null : group.grade)}
+                            className="flex w-full items-center justify-between gap-3 bg-gray-50 px-4 py-3 text-left hover:bg-indigo-50 disabled:cursor-default dark:bg-zinc-900 dark:hover:bg-indigo-950/50"
+                          >
+                            <span className="flex min-w-0 items-center gap-3">
+                              <span className="material-symbols-outlined text-indigo-700 dark:text-indigo-300">
+                                {expanded ? 'folder_open' : 'folder'}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-black uppercase text-gray-950 dark:text-white">{group.displayGrade}</span>
+                                <span className="mt-0.5 block text-xs text-gray-700 dark:text-gray-300">
+                                  {group.relationCount} registro(s) · {group.examCount} prova(s)
+                                  {selectedInGroup > 0 ? ` · ${selectedInGroup} selecionado(s)` : ''}
+                                </span>
+                              </span>
+                            </span>
+                            <span className="material-symbols-outlined text-gray-600 dark:text-gray-300">
+                              {expanded ? 'expand_less' : 'expand_more'}
+                            </span>
+                          </button>
+
+                          {expanded && (
+                            <div className="space-y-2 border-t border-gray-200 bg-white p-3 dark:border-zinc-700 dark:bg-zinc-950">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-indigo-50 px-3 py-2 dark:bg-indigo-950/50">
+                                <span className="text-xs font-semibold text-indigo-950 dark:text-indigo-100">
+                                  {group.examCount} prova(s) cadastrada(s) nesta turma
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={recoveryPrintRelations.length > 0}
+                                  onClick={() => setRecoverySelectedSavedRelationIds(previous => allGroupRelationsSelected
+                                    ? previous.filter(id => !groupRelationIds.includes(id))
+                                    : [...new Set([...previous, ...groupRelationIds])]
+                                  )}
+                                  className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-200 dark:hover:bg-indigo-950"
+                                >
+                                  {allGroupRelationsSelected ? 'Desmarcar relações da turma' : 'Selecionar relações da turma'}
+                                </button>
+                              </div>
+                              {group.relations.map(({ relation, entries, studentCount }) => (
+                                <article
+                                  key={`${group.grade}-${relation.id}`}
+                                  className={`rounded-lg border p-3 ${recoveryCurrentRelationId === relation.id ? 'border-indigo-400 bg-indigo-50/60 dark:border-indigo-700 dark:bg-indigo-950/40' : 'border-gray-200 bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900'}`}
+                                >
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`Selecionar ${relation.title} para impressão em lote`}
+                                        checked={recoverySelectedSavedRelationIds.includes(relation.id)}
+                                        disabled={recoveryPrintRelations.length > 0}
+                                        onChange={event => setRecoverySelectedSavedRelationIds(previous =>
+                                          event.target.checked
+                                            ? [...new Set([...previous, relation.id])]
+                                            : previous.filter(id => id !== relation.id)
+                                        )}
+                                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-2 border-gray-400 text-indigo-700 focus:ring-indigo-600 dark:border-gray-500"
+                                      />
+                                      <span className="min-w-0">
+                                        <span className="block break-words text-sm font-extrabold text-gray-950 dark:text-white">{relation.title}</span>
+                                        <span className="mt-0.5 block text-[11px] text-gray-700 dark:text-gray-300">
+                                          {entries.length} prova(s) nesta turma · {studentCount} aluno(s)
+                                        </span>
+                                      </span>
+                                    </label>
+                                    <div className="flex shrink-0 gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={recoveryPrintRelations.length > 0}
+                                        onClick={() => handlePrintSavedRecoveryRelations([relation])}
+                                        title="Imprimir esta relação salva"
+                                        aria-label={`Imprimir ${relation.title}`}
+                                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
+                                      >
+                                        <span className="material-symbols-outlined text-lg">print</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={recoveryRelationsSaving}
+                                        onClick={() => handleOpenSavedRecoveryRelation(relation)}
+                                        className="rounded-lg bg-indigo-700 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+                                      >
+                                        {recoveryCurrentRelationId === relation.id ? 'Editando' : 'Abrir'}
+                                      </button>
+                                      <details className="relative">
+                                        <summary className="flex h-9 cursor-pointer list-none items-center rounded-lg border border-gray-300 bg-white px-3 text-xs font-bold text-gray-800 hover:bg-gray-100 dark:border-zinc-600 dark:bg-zinc-950 dark:text-gray-100 dark:hover:bg-zinc-800">
+                                          Mais
+                                        </summary>
+                                        <div className="absolute right-0 z-10 mt-1 min-w-36 rounded-lg border border-gray-200 bg-white p-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+                                          <button
+                                            type="button"
+                                            disabled={recoveryRelationsSaving}
+                                            onClick={() => void handleDeleteSavedRecoveryRelation(relation)}
+                                            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-bold text-red-800 hover:bg-red-50 disabled:opacity-50 dark:text-red-200 dark:hover:bg-red-950"
+                                          >
+                                            <span className="material-symbols-outlined text-base">delete</span>
+                                            Excluir relação
+                                          </button>
+                                        </div>
+                                      </details>
+                                    </div>
+                                  </div>
+
+                                  <details className="mt-3 rounded-lg border border-gray-200 bg-white dark:border-zinc-700 dark:bg-zinc-950">
+                                    <summary className="cursor-pointer rounded-lg px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50 dark:text-indigo-200 dark:hover:bg-indigo-950/50">
+                                      Ver matérias, professores, datas e alunos
+                                    </summary>
+                                    <div className="grid gap-2 border-t border-gray-200 p-3 sm:grid-cols-2 dark:border-zinc-700">
+                                      {entries.map(entry => {
+                                        const students = allStudents
+                                          .filter(student => entry.studentIds.includes(student.id))
+                                          .sort((a, b) => a.full_name.localeCompare(b.full_name, 'pt-BR'));
+                                        return (
+                                          <div key={entry.id} className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
+                                            <div className="flex flex-wrap items-center justify-between gap-1">
+                                              <span className="text-xs font-black text-gray-950 dark:text-white">{entry.subject || 'Matéria sem nome'}</span>
+                                              <span className="text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
+                                                {entry.examDate ? format(parseISO(entry.examDate), 'dd/MM/yyyy') : 'Sem data'}
+                                              </span>
+                                            </div>
+                                            <p className="mt-1 text-[11px] text-gray-700 dark:text-gray-300">
+                                              Professor(a): {entry.teacher || 'Não informado'}
+                                            </p>
+                                            <p className="mt-2 border-t border-gray-200 pt-2 text-[11px] leading-relaxed text-gray-800 dark:border-zinc-700 dark:text-gray-200">
+                                              {students.length > 0
+                                                ? students.map(student => student.full_name).join(' · ')
+                                                : `${entry.studentIds.length} aluno(s) selecionado(s)`}
+                                            </p>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </details>
+                                </article>
+                              ))}
+                            </div>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {allStudents.length === 0 ? (
+              <p className="p-6 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                {frequencyHistoryLoading ? 'Carregando alunos do sistema...' : 'Não há alunos cadastrados no sistema.'}
+              </p>
+            ) : (
+              <div className="space-y-4 p-4 sm:p-6">
+                <datalist id="recovery-subject-suggestions">
+                  {recoverySubjects.map(subject => <option key={subject} value={subject} />)}
+                </datalist>
+                {recoveryExamEntries.length === 0 && (
+                  <div className="rounded-xl border-2 border-dashed border-gray-300 bg-gray-50 px-5 py-8 text-center dark:border-zinc-600 dark:bg-zinc-800">
+                    <span className="material-symbols-outlined text-4xl text-indigo-700 dark:text-indigo-300">event_note</span>
+                    <h5 className="mt-2 font-extrabold text-gray-900 dark:text-white">Nenhuma prova adicionada</h5>
+                    <p className="mt-1 text-sm text-gray-700 dark:text-gray-300">Comece adicionando uma matéria para montar a primeira lista de recuperação.</p>
+                  </div>
+                )}
+
+                {recoveryExamEntries.map((entry, index) => {
+                  const classStudents = allStudents
+                    .filter(student => (student.grade.trim() || 'Sem turma') === entry.grade)
+                    .sort((a, b) => a.full_name.localeCompare(b.full_name, 'pt-BR'));
+                  const search = normalizeText(recoveryStudentSearchByEntry[entry.id] || '');
+                  const visibleStudents = classStudents.filter(student =>
+                    !search
+                    || normalizeText(student.full_name).includes(search)
+                    || normalizeText(student.enrollment_id).includes(search)
+                  );
+                  const visibleStudentIds = visibleStudents.map(student => student.id);
+                  const allVisibleSelected = visibleStudentIds.length > 0
+                    && visibleStudentIds.every(studentId => entry.studentIds.includes(studentId));
+                  const displayedGrade = recoveryGradeNames[entry.grade]?.trim() || entry.grade;
+
+                  return (
+                    <article key={entry.id} className="overflow-hidden rounded-2xl border-2 border-gray-200 bg-white shadow-sm dark:border-zinc-700 dark:bg-zinc-950">
+                      <div className="flex items-center justify-between gap-3 border-b border-gray-200 bg-gray-50 px-4 py-3 dark:border-zinc-700 dark:bg-zinc-900">
+                        <div className="flex items-center gap-3">
+                          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-700 text-sm font-black text-white">{index + 1}</span>
+                          <div>
+                            <h5 className="font-extrabold text-gray-950 dark:text-white">Prova / matéria</h5>
+                            <p className="text-xs text-gray-700 dark:text-gray-300">
+                              {entry.studentIds.length} aluno(s) · {displayedGrade || 'Escolha uma turma'}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Remover prova ${index + 1}`}
+                          onClick={() => {
+                            setRecoveryReportReady(false);
+                            setRecoveryExamEntries(previous => previous.filter(item => item.id !== entry.id));
+                            setRecoveryStudentSearchByEntry(previous => {
+                              const next = { ...previous };
+                              delete next[entry.id];
+                              return next;
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-50 dark:border-red-800 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-950"
+                        >
+                          <span className="material-symbols-outlined text-base">delete</span>
+                          Remover
+                        </button>
+                      </div>
+
+                      <div className="grid gap-4 p-4 lg:grid-cols-2">
+                        <div className="space-y-3">
+                          <label className="block text-xs font-extrabold text-gray-800 dark:text-gray-100">
+                            1. Turma
+                            <select
+                              value={entry.grade}
+                              onChange={event => updateRecoveryExamEntry(entry.id, { grade: event.target.value, studentIds: [] })}
+                              className="mt-1.5 block w-full rounded-xl border-2 border-gray-300 bg-white px-3 py-3 text-sm font-bold text-gray-950 outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:focus:ring-indigo-900"
+                            >
+                              <option value="">Selecione a turma</option>
+                              {recoveryStudentGrades.map(grade => <option key={grade} value={grade}>{grade}</option>)}
+                            </select>
+                          </label>
+                          {entry.grade && (
+                            <label className="block text-xs font-extrabold text-gray-800 dark:text-gray-100">
+                              Nome alternativo da turma no relatório <span className="font-medium text-gray-600 dark:text-gray-400">(opcional)</span>
+                              <input
+                                type="text"
+                                value={recoveryGradeNames[entry.grade] || ''}
+                                onChange={event => {
+                                  setRecoveryReportReady(false);
+                                  setRecoveryGradeNames(previous => ({ ...previous, [entry.grade]: event.target.value }));
+                                }}
+                                placeholder="Ex.: 1º ANO TÉCNICO"
+                                className="mt-1.5 block w-full rounded-xl border-2 border-gray-300 bg-white px-3 py-3 text-sm font-semibold text-gray-950 outline-none placeholder:text-gray-500 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:placeholder:text-gray-400 dark:focus:ring-indigo-900"
+                              />
+                            </label>
+                          )}
+                          <div className="block text-xs font-extrabold text-gray-800 dark:text-gray-100">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>2. Matéria</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRecoveryNewSubject(entry.subject);
+                                  setRecoveryAddingSubjectEntryId(previous =>
+                                    previous === entry.id ? null : entry.id,
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-black text-indigo-800 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-200 dark:hover:bg-indigo-950"
+                              >
+                                <span className="material-symbols-outlined text-sm">add</span>
+                                Adicionar matéria
+                              </button>
+                            </div>
+                            {recoveryAddingSubjectEntryId === entry.id ? (
+                              <div className="mt-1.5 flex gap-2">
+                                <input
+                                  type="text"
+                                  value={recoveryNewSubject}
+                                  onChange={event => setRecoveryNewSubject(event.target.value)}
+                                  onKeyDown={event => {
+                                    if (event.key === 'Enter') {
+                                      event.preventDefault();
+                                      addRecoveryCustomSubject(entry.id);
+                                    }
+                                  }}
+                                  placeholder="Nome da nova matéria"
+                                  autoFocus
+                                  className="min-w-0 flex-1 rounded-xl border-2 border-indigo-400 bg-white px-3 py-3 text-sm font-semibold text-gray-950 outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-indigo-700 dark:bg-zinc-900 dark:text-white dark:focus:ring-indigo-900"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!recoveryNewSubject.trim()}
+                                  onClick={() => addRecoveryCustomSubject(entry.id)}
+                                  className="rounded-xl bg-indigo-700 px-3 py-2 text-xs font-black text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  Salvar
+                                </button>
+                              </div>
+                            ) : (
+                              <input
+                                type="text"
+                                list="recovery-subject-suggestions"
+                                value={entry.subject}
+                                onChange={event => updateRecoveryExamEntry(entry.id, { subject: event.target.value })}
+                                placeholder="Digite ou selecione a matéria"
+                                className="mt-1.5 block w-full rounded-xl border-2 border-gray-300 bg-white px-3 py-3 text-sm font-semibold text-gray-950 outline-none placeholder:text-gray-500 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:placeholder:text-gray-400 dark:focus:ring-indigo-900"
+                              />
+                            )}
+                            {recoveryAddingSubjectEntryId === entry.id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRecoveryAddingSubjectEntryId(null);
+                                  setRecoveryNewSubject('');
+                                }}
+                                className="mt-1 text-xs font-bold text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+                              >
+                                Cancelar
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="block text-xs font-extrabold text-gray-800 dark:text-gray-100">
+                              3. Professor(a)
+                              <input
+                                type="text"
+                                value={entry.teacher}
+                                onChange={event => updateRecoveryExamEntry(entry.id, { teacher: event.target.value })}
+                                placeholder="Nome do professor"
+                                className="mt-1.5 block w-full rounded-xl border-2 border-gray-300 bg-white px-3 py-3 text-sm font-semibold text-gray-950 outline-none placeholder:text-gray-500 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:placeholder:text-gray-400 dark:focus:ring-indigo-900"
+                              />
+                            </label>
+                            <label className="block text-xs font-extrabold text-gray-800 dark:text-gray-100">
+                              4. Data da prova
+                              <input
+                                type="date"
+                                value={entry.examDate}
+                                onChange={event => updateRecoveryExamEntry(entry.id, { examDate: event.target.value })}
+                                className="mt-1.5 block w-full rounded-xl border-2 border-gray-300 bg-white px-3 py-3 text-sm font-semibold text-gray-950 outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 dark:border-zinc-600 dark:bg-zinc-900 dark:text-white dark:focus:ring-indigo-900"
+                              />
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
+                          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <h6 className="text-sm font-black text-gray-950 dark:text-white">5. Alunos da turma</h6>
+                              <p className="text-xs text-gray-700 dark:text-gray-300">
+                                {entry.grade ? `${classStudents.length} aluno(s) no cadastro` : 'Escolha a turma primeiro'}
+                                {' · '}{entry.studentIds.length} selecionado(s)
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!entry.grade || visibleStudents.length === 0}
+                              onClick={() => updateRecoveryExamEntry(entry.id, {
+                                studentIds: allVisibleSelected
+                                  ? entry.studentIds.filter(studentId => !visibleStudentIds.includes(studentId))
+                                  : [...new Set([...entry.studentIds, ...visibleStudentIds])],
+                              })}
+                              className="rounded-lg border-2 border-indigo-300 bg-white px-3 py-2 text-xs font-extrabold text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-800 dark:bg-zinc-950 dark:text-indigo-200 dark:hover:bg-indigo-950"
+                            >
+                              {allVisibleSelected ? 'Desmarcar exibidos' : 'Selecionar exibidos'}
+                            </button>
+                          </div>
+                          <input
+                            type="search"
+                            value={recoveryStudentSearchByEntry[entry.id] || ''}
+                            onChange={event => setRecoveryStudentSearchByEntry(previous => ({ ...previous, [entry.id]: event.target.value }))}
+                            disabled={!entry.grade}
+                            placeholder="Filtrar por nome ou matrícula"
+                            className="mb-2 block w-full rounded-lg border-2 border-gray-300 bg-white px-3 py-2.5 text-sm font-medium text-gray-950 outline-none placeholder:text-gray-500 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 disabled:bg-gray-100 dark:border-zinc-600 dark:bg-zinc-950 dark:text-white dark:placeholder:text-gray-400 dark:disabled:bg-zinc-800 dark:focus:ring-indigo-900"
+                          />
+                          <div className="max-h-64 overflow-y-auto rounded-lg border-2 border-gray-300 bg-white dark:border-zinc-600 dark:bg-zinc-950">
+                            {!entry.grade ? (
+                              <p className="p-5 text-center text-sm font-semibold text-gray-700 dark:text-gray-300">Selecione uma turma para listar os alunos.</p>
+                            ) : visibleStudents.length === 0 ? (
+                              <p className="p-5 text-center text-sm font-semibold text-gray-700 dark:text-gray-300">Nenhum aluno corresponde à busca nesta turma.</p>
+                            ) : visibleStudents.map(student => {
+                              const checked = entry.studentIds.includes(student.id);
+                              return (
+                                <label key={student.id} className={`flex cursor-pointer items-center gap-3 border-b border-gray-200 px-3 py-3 last:border-b-0 dark:border-zinc-800 ${checked ? 'bg-indigo-50 dark:bg-indigo-950/60' : 'hover:bg-gray-50 dark:hover:bg-zinc-900'}`}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={event => updateRecoveryExamEntry(entry.id, {
+                                      studentIds: event.target.checked
+                                        ? [...entry.studentIds, student.id]
+                                        : entry.studentIds.filter(studentId => studentId !== student.id),
+                                    })}
+                                    className="h-5 w-5 shrink-0 rounded border-2 border-gray-400 text-indigo-700 focus:ring-indigo-600 dark:border-gray-500"
+                                  />
+                                  <span className="min-w-0">
+                                    <span className="block truncate text-sm font-bold text-gray-950 dark:text-white">{student.full_name}</span>
+                                    <span className="block text-xs font-medium text-gray-700 dark:text-gray-300">Matrícula: {student.enrollment_id || 'não informada'}</span>
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+
+                <div className="flex flex-col justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-zinc-700 dark:bg-zinc-900 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="font-extrabold text-gray-950 dark:text-white">
+                      {recoveryExamEntries.length} prova(s) · {recoveryReportRows.length} inclusão(ões) de aluno
+                    </p>
+                    <p className="text-xs text-gray-700 dark:text-gray-300">Cada prova pode ter sua própria turma e sua própria lista de alunos.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addRecoveryExamEntry}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-700 px-5 py-3 text-sm font-black text-white shadow-sm hover:bg-indigo-800 focus:outline-none focus:ring-4 focus:ring-indigo-300 dark:focus:ring-indigo-900"
+                  >
+                    <span className="material-symbols-outlined">add</span>
+                    Adicionar matéria / prova
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-3 border-t border-gray-200 pt-4 dark:border-zinc-700">
+                  {recoveryReportReady && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const now = new Date().toISOString();
+                        handlePrintSavedRecoveryRelations([{
+                          id: recoveryCurrentRelationId || 'current-recovery-relation',
+                          title: recoveryRelationTitle.trim() || 'Relação de alunos para recuperação',
+                          entries: recoveryExamEntries,
+                          gradeNames: recoveryGradeNames,
+                          createdAt: now,
+                          updatedAt: now,
+                        }]);
+                      }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-800"
+                    >
+                      <span className="material-symbols-outlined text-lg">print</span>
+                      Imprimir / salvar PDF
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setRecoveryReportReady(true)}
+                    disabled={!recoveryExamEntriesComplete}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-700 px-5 py-3 text-sm font-black text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:bg-gray-400 dark:disabled:bg-zinc-700"
+                  >
+                    <span className="material-symbols-outlined text-lg">description</span>
+                    Gerar relação para impressão
+                  </button>
+                </div>
+                {recoveryExamEntries.length > 0 && !recoveryExamEntriesComplete && (
+                  <p className="text-right text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    Complete turma, matéria, professor, data e selecione ao menos um aluno em cada prova.
+                  </p>
+                )}
               </div>
             )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-gray-100 px-5 py-4 dark:border-zinc-700">
-              {recoveryReportReady && (
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  disabled={recoveryReportRows.length === 0}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <span className="material-symbols-outlined text-lg">print</span>
-                  Imprimir / salvar PDF
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setRecoveryReportReady(true)}
-                disabled={
-                  recoverySelectedStudentKeys.length === 0
-                  || recoverySelectedSubjects.length === 0
-                  || !recoverySelectedSubjects.every(subject => Boolean(recoveryExamDates[subject]))
-                  || recoveryReportRows.length === 0
-                }
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span className="material-symbols-outlined text-lg">description</span>
-                Gerar prévia do relatório
-              </button>
-            </div>
           </section>
+
+          {recoveryPrintRelations.length > 0 && (
+            createPortal(<div className="saved-recovery-print-root report-printable hidden">
+              {(() => {
+                const rows = recoveryPrintRelations.flatMap(relation =>
+                  relation.entries.flatMap(entry => {
+                    const grade = relation.gradeNames[entry.grade]?.trim() || entry.grade || 'Sem turma';
+                    return allStudents
+                      .filter(student => entry.studentIds.includes(student.id))
+                      .map(student => ({
+                        student,
+                        grade,
+                        subject: entry.subject,
+                        teacher: entry.teacher,
+                        examDate: entry.examDate,
+                      }));
+                  })
+                );
+                const uniqueRows = [...new Map(rows.map(row => [
+                  `${row.student.id}::${normalizeText(row.grade)}::${normalizeText(row.subject)}::${normalizeText(row.teacher)}::${row.examDate}`,
+                  row,
+                ])).values()].sort((a, b) =>
+                  a.grade.localeCompare(b.grade, 'pt-BR')
+                  || a.student.full_name.localeCompare(b.student.full_name, 'pt-BR')
+                  || a.subject.localeCompare(b.subject, 'pt-BR')
+                  || a.examDate.localeCompare(b.examDate)
+                );
+                const rowsByGrade = new Map<string, typeof uniqueRows>();
+                uniqueRows.forEach(row => rowsByGrade.set(row.grade, [...(rowsByGrade.get(row.grade) || []), row]));
+                const studentCount = new Set(uniqueRows.map(row => row.student.id)).size;
+                const relationTitles = recoveryPrintRelations.map(relation => relation.title);
+                return (
+                  <section key={recoveryPrintRelations.map(relation => relation.id).join('-')} className="recovery-batch-document mx-auto w-full max-w-4xl bg-white p-8 text-gray-900 print:max-w-none print:p-0">
+                    <header className="mb-6 border-b-2 border-gray-800 pb-4">
+                      <div className="flex items-center gap-4">
+                        <img src="/ceti-logo.png" alt="Logotipo do Colégio Estadual de Tempo Integral de Nova Itarana" className="h-16 w-16 shrink-0 object-contain" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold uppercase tracking-widest text-gray-600">Secretaria da Educação • Bahia</p>
+                          <h2 className="mt-1 text-base font-black uppercase leading-tight">Colégio Estadual de Tempo Integral de Nova Itarana</h2>
+                          <p className="mt-1 text-sm font-bold uppercase">Relação de alunos para provas de recuperação</p>
+                        </div>
+                      </div>
+                      <p className="mt-3 text-right text-xs text-gray-600">
+                        {relationTitles.length === 1 ? relationTitles[0] : `${relationTitles.length} relações selecionadas`}
+                        {' · '}Emitido em {format(new Date(), 'dd/MM/yyyy')} · {studentCount} aluno(s)
+                      </p>
+                      {relationTitles.length > 1 && (
+                        <p className="mt-1 text-right text-[10px] text-gray-600">{relationTitles.join(' · ')}</p>
+                      )}
+                    </header>
+
+                    <div className="space-y-6">
+                      {[...rowsByGrade.entries()].map(([grade, gradeRows]) => (
+                        <section key={grade} className="recovery-batch-class border border-gray-300">
+                          <h3 className="recovery-batch-class-title border-b border-gray-300 bg-gray-100 px-4 py-3 text-base font-black uppercase">
+                            Turma: {grade}
+                          </h3>
+                          <table className="recovery-batch-table w-full border-collapse text-sm">
+                            <thead>
+                              <tr className="bg-gray-50">
+                                <th className="w-12 border-r border-gray-300 px-3 py-2 text-center">Nº</th>
+                                <th className="border-r border-gray-300 px-3 py-2 text-left">Aluno</th>
+                                <th className="border-r border-gray-300 px-3 py-2 text-left">Matéria</th>
+                                <th className="border-r border-gray-300 px-3 py-2 text-left">Professor(a)</th>
+                                <th className="whitespace-nowrap px-3 py-2 text-left">Data da prova</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {gradeRows.map((row, index) => (
+                                <tr key={`${row.student.id}-${row.subject}-${row.teacher}-${row.examDate}`} className="break-inside-avoid">
+                                  <td className="border-r border-t border-gray-300 px-3 py-2 text-center">{index + 1}</td>
+                                  <td className="border-r border-t border-gray-300 px-3 py-2 font-bold uppercase">
+                                    {row.student.full_name}
+                                    {row.student.enrollment_id && <span className="mt-0.5 block text-xs font-normal normal-case text-gray-600">Matrícula: {row.student.enrollment_id}</span>}
+                                  </td>
+                                  <td className="border-r border-t border-gray-300 px-3 py-2">{row.subject}</td>
+                                  <td className="border-r border-t border-gray-300 px-3 py-2">{row.teacher}</td>
+                                  <td className="whitespace-nowrap border-t border-gray-300 px-3 py-2">
+                                    {row.examDate ? format(parseISO(row.examDate), 'dd/MM/yyyy') : '—'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </section>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })()}
+            </div>, document.body)
+          )}
 
           {recoveryReportReady && recoveryReportRows.length > 0 && (
             <section className="report-printable mx-auto w-full max-w-4xl rounded-2xl border border-gray-200 bg-white p-8 text-gray-900 shadow-sm dark:border-zinc-700 dark:bg-white print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
@@ -3343,38 +4413,40 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
                 </p>
               </header>
 
-              <table className="w-full border-collapse text-sm">
-                <thead>
-                  <tr className="bg-gray-100">
-                    <th className="w-[42%] border border-gray-300 px-3 py-2 text-left">Aluno</th>
-                    <th className="border border-gray-300 px-3 py-2 text-left">Matéria(s) e data(s) da prova</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recoveryReportStudents.map(student => (
-                    <tr key={student.studentId || student.enrollmentId || student.nomeAluno} className="break-inside-avoid">
-                      <td className="border border-gray-300 px-3 py-2 align-top">
-                        <p className="font-bold uppercase">{student.nomeAluno}</p>
-                        <p className="mt-0.5 text-xs text-gray-600">
-                          {student.grade || 'Sem turma'}{student.enrollmentId ? ` · Matrícula ${student.enrollmentId}` : ''}
-                        </p>
-                      </td>
-                      <td className="border border-gray-300 px-3 py-2 align-top">
-                        <ul className="space-y-1">
-                          {student.subjects.map(subject => (
-                            <li key={`${subject.name}-${subject.examDate}`} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-                              <span className="font-semibold">{subject.name}</span>
-                              <span className="shrink-0 text-xs text-gray-700">
-                                Prova: {format(parseISO(subject.examDate), 'dd/MM/yyyy')}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <div className="space-y-7">
+                {recoveryReportGroups.map(classGroup => (
+                  <section key={classGroup.grade} className="break-inside-avoid border border-gray-300">
+                    <h3 className="border-b border-gray-300 bg-gray-100 px-4 py-3 text-base font-black uppercase">
+                      Turma: {classGroup.grade}
+                    </h3>
+                    <table className="w-full border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-gray-50">
+                          <th className="w-12 border-r border-gray-300 px-3 py-2 text-center">Nº</th>
+                          <th className="border-r border-gray-300 px-3 py-2 text-left">Aluno</th>
+                          <th className="border-r border-gray-300 px-3 py-2 text-left">Matéria</th>
+                          <th className="border-r border-gray-300 px-3 py-2 text-left">Professor(a)</th>
+                          <th className="whitespace-nowrap px-3 py-2 text-left">Data da prova</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {classGroup.rows.map((row, index) => (
+                          <tr key={`${row.studentId}-${row.subject}-${row.teacher}-${row.examDate}`} className="break-inside-avoid">
+                            <td className="border-r border-t border-gray-300 px-3 py-2 text-center">{index + 1}</td>
+                            <td className="border-r border-t border-gray-300 px-3 py-2 font-bold uppercase">
+                              {row.name}
+                              {row.enrollmentId && <span className="mt-0.5 block text-xs font-normal normal-case text-gray-600">Matrícula: {row.enrollmentId}</span>}
+                            </td>
+                            <td className="border-r border-t border-gray-300 px-3 py-2">{row.subject}</td>
+                            <td className="border-r border-t border-gray-300 px-3 py-2">{row.teacher}</td>
+                            <td className="whitespace-nowrap border-t border-gray-300 px-3 py-2">{format(parseISO(row.examDate), 'dd/MM/yyyy')}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                ))}
+              </div>
 
               <footer className="mt-12 grid grid-cols-2 gap-10 text-center text-xs">
                 <div className="border-t border-gray-500 pt-2">Professor(a)</div>
@@ -3736,12 +4808,27 @@ export const AbsencesReportPage: React.FC<AbsencesReportPageProps> = ({ standalo
 
       <style>{`@media print {
         @page { size: A4 portrait; margin: 14mm; }
+        @page recovery-relations { size: A4 landscape; margin: 10mm; }
         html, body { background: #fff !important; }
         body * { visibility: hidden !important; }
         .report-printable, .report-printable * { visibility: visible !important; }
         .report-printable { position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; color: #111827 !important; background: #fff !important; }
-        .report-printable > div { break-inside: avoid-page; }
+        body.recovery-relations-batch-print #root { display: none !important; }
+        body.recovery-relations-batch-print .report-printable:not(.saved-recovery-print-root) { display: none !important; visibility: hidden !important; }
+        body.recovery-relations-batch-print .saved-recovery-print-root,
+        body.recovery-relations-batch-print .saved-recovery-print-root * { visibility: visible !important; }
+        body.recovery-relations-batch-print .saved-recovery-print-root { display: block !important; position: static !important; inset: auto !important; width: 100% !important; overflow: visible !important; }
+        .saved-recovery-print-root .recovery-batch-document { page: recovery-relations; position: static !important; inset: auto !important; width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; }
+        .saved-recovery-print-root .recovery-batch-class { break-inside: auto !important; page-break-inside: auto !important; margin-bottom: 6mm !important; }
+        .saved-recovery-print-root .recovery-batch-class-title { break-after: avoid-page !important; page-break-after: avoid !important; padding: 3mm 4mm !important; background: #e5e7eb !important; }
         .report-printable table { width: 100% !important; border-collapse: collapse !important; }
+        .saved-recovery-print-root .recovery-batch-table { table-layout: fixed !important; font-size: 9.5pt !important; }
+        .saved-recovery-print-root .recovery-batch-table thead { display: table-header-group !important; }
+        .saved-recovery-print-root .recovery-batch-table tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+        .saved-recovery-print-root .recovery-batch-table th,
+        .saved-recovery-print-root .recovery-batch-table td { border: 1px solid #9ca3af !important; padding: 2.2mm 2.5mm !important; vertical-align: top !important; overflow-wrap: anywhere !important; }
+        .saved-recovery-print-root .recovery-batch-table th { background: #e5e7eb !important; color: #111827 !important; font-size: 8pt !important; text-transform: uppercase !important; letter-spacing: 0.03em !important; }
+        .saved-recovery-print-root .recovery-batch-table tbody tr:nth-child(even) { background: #f3f4f6 !important; }
         .report-printable th, .report-printable td { border-bottom: 1px solid #d1d5db !important; }
         .absences-report-root { min-height: 0 !important; padding: 0 !important; }
         * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
