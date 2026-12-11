@@ -125,8 +125,7 @@ export const AcademicYearClosurePage: React.FC = () => {
     try {
       const rows = filteredStudents.map(student => {
         const closure = closures[student.id];
-        return {
-          id: closure.id,
+        const row: Record<string, any> = {
           student_id: student.id,
           academic_year: SOURCE_YEAR,
           source_grade: closure.source_grade || student.grade,
@@ -136,6 +135,8 @@ export const AcademicYearClosurePage: React.FC = () => {
           closed_by: closure.status === 'EM_FECHAMENTO' ? null : profile?.id,
           closed_at: closure.status === 'EM_FECHAMENTO' ? null : new Date().toISOString(),
         };
+        if (closure.id) row.id = closure.id;
+        return row;
       });
 
       const { error } = await supabase
